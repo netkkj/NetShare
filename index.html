@@ -889,6 +889,9 @@ $('join').addEventListener('focusin', () => { loadPeer(); ensureIce(); }, { once
 /* =====================  REDE E OTIMIZAÇÕES  ===================== */
 const APP_VERSION = '6.4';
 const CUSTOM_TURN = [];
+/* URL do Worker da Cloudflare que entrega o TURN (Cloudflare Realtime). Se o site e o Worker forem o mesmo
+   (mesmo domínio), pode deixar assim. Se criar um Worker separado, troque pela URL dele + /turn-credentials. */
+const TURN_URL = 'https://netshare.foryoulittle.workers.dev/turn-credentials';
 const PEER_OPTS = { config: { sdpSemantics: 'unified-plan', iceServers: [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -904,9 +907,7 @@ let iceCache = null, icePending = null, iceFailAt = 0;
 function iceEndpoint() {
   const c = window.NETSHARE_CONFIG || {};
   if (c.turnUrl) return c.turnUrl;
-  let base = c.supabaseUrl || '';
-  if (!base) { try { base = SB_URL; } catch (e) {} }
-  return base ? String(base).replace(/\/+$/, '') + '/functions/v1/turn-credentials' : '';
+  return TURN_URL;
 }
 function ensureIce(force) {
   if (!force && iceCache && Date.now() < iceCache.exp) return Promise.resolve();
@@ -924,7 +925,7 @@ function ensureIce(force) {
         j = await window.netshareDesktop.fetchIce(url, key);
         if (!j) { iceFailAt = Date.now(); return; }
       } else {
-        const r = await fetch(url, { headers: key ? { apikey: key } : {}, signal: ctl.signal, cache: 'no-store' });
+        const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
         if (!r.ok) { iceFailAt = Date.now(); return; }
         j = await r.json();
       }
@@ -2561,7 +2562,7 @@ function showTile(id, stream, call, isLocal) {
           if (key) t.note.textContent = T(key);
           t.note.classList.toggle('hidden', !key);
           if (key && st && st.last) { const r = st.last;   // diagnóstico: mostra em que ponto a imagem trava
-            t.note.textContent = T(key) + '\n[v3 · ice ' + (r.state || '?') + ' · ' + (r.pair || 'sem rota') + ' · ' + (r.lc || '') + ' · remotos ' + (r.rcn || 0) + ' · ' + Math.round((st.maxB || 0) / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros · tentativa ' + st.tries + ']'; }
+            t.note.textContent = T(key) + '\n[v3 · ice ' + (r.state || '?') + ' · ' + (r.pair || 'sem rota') + ' · ' + (r.lc || '') + ' · turn ' + (iceCache ? 'ok' : 'FALHOU') + ' · remotos ' + (r.rcn || 0) + ' · ' + Math.round((st.maxB || 0) / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros · tentativa ' + st.tries + ']'; }
           else if (key) t.note.textContent = T(key) + '\n[v3 · sem dados da conexão]';
           if (v.paused && v.videoWidth && !hidden.has(id)) startRemotePlayback(t);
         }
