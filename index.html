@@ -2560,11 +2560,9 @@ function showTile(id, stream, call, isLocal) {
           else if (!v.videoWidth && now - t.created > 2500) key = st && st.fail ? st.fail : (st && st.tries ? 'retryImg' : 'loadingImg');
           if (key) t.note.textContent = T(key);
           t.note.classList.toggle('hidden', !key);
-          const pc0 = t.call && t.call.peerConnection;
-          if (key && pc0) rxStats(pc0).then(r => {   // diagnóstico: mostra em que ponto a imagem trava
-            if (t.note && !t.note.classList.contains('hidden') && !t.video.videoWidth)
-              t.note.textContent = T(key) + '\n[ice ' + r.state + ' · ' + (r.pair || 'sem rota') + ' · ' + Math.round(r.bytes / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros]';
-          });
+          if (key && st && st.last) { const r = st.last;   // diagnóstico: mostra em que ponto a imagem trava
+            t.note.textContent = T(key) + '\n[v3 · ice ' + (r.state || '?') + ' · ' + (r.pair || 'sem rota') + ' · ' + Math.round((st.maxB || 0) / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros · tentativa ' + st.tries + ']'; }
+          else if (key) t.note.textContent = T(key) + '\n[v3 · sem dados da conexão]';
           if (v.paused && v.videoWidth && !hidden.has(id)) startRemotePlayback(t);
         }
         render();
@@ -2634,6 +2632,11 @@ setInterval(async () => {
     if (st.busy) continue;
     const age = Date.now() - st.since;
     const pc = t && t.call && t.call.peerConnection;
+    if (pc && pc.connectionState !== 'closed' && pc.signalingState !== 'closed') {   // guarda as estatísticas enquanto a conexão ainda está viva
+      st.busy = true;
+      try { const r = await rxStats(pc); st.last = r; st.maxB = Math.max(st.maxB || 0, r.bytes); } catch (e) {}
+      st.busy = false;
+    }
     const iceFailed = !!pc && pc.iceConnectionState === 'failed';
     if (st.tries < RX_STEPS.length) {
       if (age < RX_STEPS[st.tries] && !(iceFailed && age > 4000)) continue;
@@ -2642,8 +2645,7 @@ setInterval(async () => {
       try { c.send({ t: 'resend' }); } catch (e) {}
     } else if (!st.fail && age > 50000) {
       st.busy = true;
-      const r = pc ? await rxStats(pc) : { bytes: 0 };
-      st.fail = r.bytes > 0 ? 'noFramesDec' : 'noFramesNet';
+      st.fail = (st.maxB || 0) > 0 ? 'noFramesDec' : 'noFramesNet';
       st.busy = false;
       if (!t) msgK(st.fail);
     }
