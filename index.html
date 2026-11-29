@@ -477,6 +477,7 @@
         <option value="user" data-i18n="camFront" selected></option>
         <option value="environment" data-i18n="camBack"></option>
       </select>
+      <select id="camDev"><option value="" data-i18n="micDefault" selected></option></select>
     </label>
     <button id="btnStop" class="bad" disabled data-i18n="btnStop"></button>
     <button id="btnMic" class="sec"></button>
@@ -688,6 +689,8 @@ const I18N = {
   startFail:'Não foi possível iniciar: {e}',
   noSysAudio:'Sem o som do computador: na janela do navegador, escolha "Tela inteira" ou uma "Aba" e marque "Compartilhar áudio".',
   camNoAudio:'Sem permissão de áudio: a câmera segue sem som.',
+  camStuck:'A câmera não está entregando imagem. Abra o app Iriun no celular e no PC, feche outros programas que usem a câmera e escolha a câmera certa na lista.',
+  camRecovering:'A câmera ficou sem imagem. Reiniciando automaticamente…',
   qualityHigh:'Qualidade alta: exige computador e internet (envio) fortes. Se travar, reduza.',
   audOn:'com áudio', audNone:'sem áudio',
   sharing1:'Sua tela está sendo transmitida para 1 pessoa', sharingN:'Sua tela está sendo transmitida para {n} pessoas',
@@ -741,6 +744,8 @@ const I18N = {
   startFail:'Could not start: {e}',
   noSysAudio:'No computer sound: in the browser window, choose "Entire screen" or a "Tab" and tick "Share audio".',
   camNoAudio:'No audio permission: the camera continues without sound.',
+  camStuck:'The camera is not delivering any picture. Open the Iriun app on your phone and PC, close other programs using the camera and pick the right camera from the list.',
+  camRecovering:'The camera lost its picture. Restarting automatically…',
   qualityHigh:'High quality needs a strong computer and upload speed. If it stutters, lower it.',
   audOn:'with audio', audNone:'no audio',
   sharing1:'Your screen is being shared with 1 person', sharingN:'Your screen is being shared with {n} people',
@@ -794,6 +799,8 @@ const I18N = {
   startFail:'Não foi possível iniciar: {e}',
   noSysAudio:'Sem o som do computador: na janela do navegador, escolha "Ecrã inteiro" ou um "Separador" e marque "Partilhar áudio".',
   camNoAudio:'Sem permissão de áudio: a câmara continua sem som.',
+  camStuck:'A câmara não está a entregar imagem. Abra a app Iriun no telemóvel e no PC, feche outros programas que usem a câmara e escolha a câmara certa na lista.',
+  camRecovering:'A câmara ficou sem imagem. A reiniciar automaticamente…',
   qualityHigh:'Qualidade alta: exige um computador e uma internet (envio) fortes. Se encravar, reduza.',
   audOn:'com áudio', audNone:'sem áudio',
   sharing1:'O seu ecrã está a ser transmitido para 1 pessoa', sharingN:'O seu ecrã está a ser transmitido para {n} pessoas',
@@ -942,6 +949,7 @@ let peer = null;
 let myName, baseId, roomKey = null, leaving = false;
 let myId = null, mySlot = -1, joinedAt = 0, probeTimer = 0, searchTimer = 0, heirTimer = 0, statusTimer = 0, kickTimer = 0, ownerWindow = 0;
 let myStream = null, myKind = null;
+let camCodecSafe = false, camLevel = 0;   // recuperação da câmera: 0 normal, 1 pedido simples, 2 simples + VP8 + 640x480
 const MAX_SLOTS = 12;
 let roomCanSpeak = true;   // canal de voz restrito: quem não tem o cargo só assiste
 let roomIsVoice = false;   // canal de voz de servidor: ninguém tem poder de expulsar/banir pela sala (quem modera é o servidor)
@@ -1891,7 +1899,7 @@ function qualitySettings() {
 function preferCodecs(sdp) {
   try {
     // no app desktop (Electron) o H264 vem primeiro: é o codec que a placa de vídeo codifica em hardware; no navegador continua VP8 primeiro
-    const rank = (window.netshareDesktop && window.netshareDesktop.preferH264) ? { H264: 0, VP8: 1, VP9: 2, AV1: 3 } : { VP8: 0, H264: 1, VP9: 2, AV1: 3 };
+    const rank = (!camCodecSafe && window.netshareDesktop && window.netshareDesktop.preferH264) ? { H264: 0, VP8: 1, VP9: 2, AV1: 3 } : { VP8: 0, H264: 1, VP9: 2, AV1: 3 };
     const lines = sdp.split('\r\n');
     const mi = lines.findIndex(l => l.startsWith('m=video'));
     if (mi < 0) return sdp;
@@ -1990,6 +1998,129 @@ function updateLocalNote() {
   }
 }
 
+/* =====================  CÂMERA (webcam virtual: Iriun, DroidCam, OBS...)  ===================== */
+const CAM_KEY = 'sala-cam';
+async function fillCamList() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  let list = [];
+  try { list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch (e) { return; }
+  const sel = $('camDev');
+  let want = sel.value; if (!want) { try { want = localStorage.getItem(CAM_KEY) || ''; } catch (e) { want = ''; } }
+  sel.textContent = '';
+  const def = document.createElement('option'); def.value = ''; def.dataset.i18n = 'micDefault'; def.textContent = T('micDefault'); sel.append(def);
+  list.forEach((d, i) => {
+    if (!d.deviceId) return;
+    const o = document.createElement('option'); o.value = d.deviceId;
+    o.textContent = d.label || (T('lblCam').replace(':', '') + ' ' + (i + 1));
+    sel.append(o);
+  });
+  sel.value = [...sel.options].some(o => o.value === want) ? want : '';
+}
+$('camDev').onchange = () => {
+  try { localStorage.setItem(CAM_KEY, $('camDev').value); } catch (e) {}
+  if (myKind === 'cam') share('cam');
+};
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (!$('room').classList.contains('hidden')) fillCamList(); });
+}
+fillCamList();
+
+// Câmeras virtuais só têm alguns modos fixos e rejeitam/travam com restrições rígidas: começa com o pedido completo e vai simplificando.
+async function getCamStream(q, frameRate, level) {
+  const md = navigator.mediaDevices;
+  const dev = $('camDev').value;
+  const dId = dev ? { deviceId: { exact: dev } } : {};
+  const face = dev ? {} : { facingMode: { ideal: $('facing').value } };
+  const std = Object.assign({ frameRate, width: { ideal: q.w }, height: { ideal: q.h } }, dId, face);
+  const noFps = Object.assign({ width: { ideal: q.w }, height: { ideal: q.h } }, dId, face);
+  const small = Object.assign({ width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } }, dId);
+  let tries = [std, noFps, Object.assign({}, dId, face), Object.assign({}, dId), true];
+  if (level === 1) tries = [Object.assign({}, dId), small, true];
+  if (level >= 2) tries = [small, Object.assign({}, dId), true];
+  let last;
+  for (const v of tries) {
+    try { return await md.getUserMedia({ video: v }); }
+    catch (e) {
+      last = e;
+      if (e && ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(e.name)) throw e;
+    }
+  }
+  throw last;
+}
+// O áudio vem separado e com limite de tempo: o microfone virtual do Iriun às vezes trava o pedido combinado e a câmera nunca chegava a abrir.
+function getCamAudio(ms) {
+  return new Promise(resolve => {
+    let done = false;
+    const end = s => { if (done) { if (s) s.getTracks().forEach(t => t.stop()); return; } done = true; clearTimeout(to); resolve(s); };
+    const to = setTimeout(() => end(null), ms);
+    const dev = $('micDev') && $('micDev').value;
+    const ask = a => navigator.mediaDevices.getUserMedia({ audio: a });
+    ask(dev ? { deviceId: { exact: dev } } : true).catch(() => ask(true)).then(async s => {
+      if (!s) return end(null);
+      const t = s.getAudioTracks()[0];
+      if (t && /iriun|virtual|obs|droidcam/i.test(t.label || '')) {   // microfone virtual costuma ser mudo: tenta outro
+        try {
+          const alt = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'audioinput' && d.deviceId && !['default', 'communications'].includes(d.deviceId) && !/iriun|virtual|obs|droidcam/i.test(d.label || ''));
+          if (alt) { const s2 = await ask({ deviceId: { exact: alt.deviceId } }); s.getTracks().forEach(x => x.stop()); return end(s2); }
+        } catch (e) {}
+      }
+      end(s);
+    }, () => end(null));
+  });
+}
+
+// Vigia a câmera: se a fonte para de entregar quadros (ou o codificador não envia nada), refaz sozinha, cada vez de um jeito mais simples.
+let camWdTimer = 0;
+function stopCamWatch() { clearInterval(camWdTimer); camWdTimer = 0; }
+async function txFrames() {
+  let n = 0, ok = false;
+  for (const c of calls.values()) {
+    const pc = c.peerConnection; if (!pc) continue;
+    try { (await pc.getStats()).forEach(r => { if (r.type === 'outbound-rtp' && (r.kind || r.mediaType) === 'video') { ok = true; n += (r.framesEncoded != null ? r.framesEncoded : r.framesSent != null ? r.framesSent : r.bytesSent) || 0; } }); } catch (e) {}
+  }
+  return ok ? n : -1;
+}
+function startCamWatch(stream) {
+  stopCamWatch();
+  let lastF = -1, still = 0, lastTx = -1, txStill = 0, ticks = 0, busy = false;
+  camWdTimer = setInterval(async () => {
+    if (busy) return;
+    if (myStream !== stream || myKind !== 'cam') { stopCamWatch(); return; }
+    if (document.hidden) { still = 0; txStill = 0; return; }
+    busy = true;
+    try {
+      ticks++;
+      const t = tiles.get('me'), v = t && t.video, vt = stream.getVideoTracks()[0];
+      if (!v || !vt) return;
+      const qv = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality();
+      const frames = qv ? qv.totalVideoFrames : (v.videoWidth ? ticks : 0);
+      const srcDead = vt.readyState === 'ended' || !v.videoWidth || frames === lastF;
+      lastF = frames;
+      if (srcDead) {
+        still++;
+        if (v.paused) v.play().catch(() => {});
+        if (still >= 3) {   // ~9 s sem imagem da câmera
+          still = 0; txStill = 0; lastF = -1;
+          if (camLevel < 2) { camLevel++; msgK('camRecovering'); share('cam', true); }
+          else { stopCamWatch(); msgK('camStuck'); }
+        }
+        return;
+      }
+      still = 0;
+      if (msgKey() === 'camRecovering' || msgKey() === 'camStuck') msg('');
+      if (!calls.size) { txStill = 0; lastTx = -1; return; }
+      const tx = await txFrames();
+      if (tx >= 0 && tx === lastTx) txStill++; else txStill = 0;
+      lastTx = tx;
+      if (txStill >= 4) {   // a câmera funciona mas nada sai pela rede: tenta codec mais compatível e refaz as chamadas
+        txStill = 0; lastTx = -1;
+        if (!camCodecSafe) { camCodecSafe = true; [...calls.keys()].forEach(id => { lastResend.delete(id); resendTo(id); }); }
+        else if (camLevel < 2) { camLevel++; share('cam', true); }
+      }
+    } finally { busy = false; }
+  }, 3000);
+}
+
 function callPeer(id) {
   if (!myStream || !peer || calls.has(id)) return;
   const c = peer.call(id, myStream, { sdpTransform: tuneSdp });
@@ -2075,11 +2206,12 @@ function askShareOpts() {   // no navegador: pergunta tela/janela/aba e áudio; 
   });
 }
 
-async function share(kind) {
+async function share(kind, auto) {
   if (!roomCanSpeak) return;
   if (kind === 'screen' && !canShareScreen) { msgK('cantScreen'); return; }
   if (kind === 'cam' && !canUseCamera) { msgK('cantCam'); return; }
   if (myStream) stopShare();
+  if (!auto) { camLevel = 0; camCodecSafe = false; }
   const q = qualitySettings();
   const frameRate = { ideal: q.fps, max: q.fps };
   let stream, camAudioFailed = false;
@@ -2089,9 +2221,10 @@ async function share(kind) {
       if (!window.netshareDesktop) { opt = await askShareOpts(); if (!opt) return; }
       stream = await getScreenStream(q, frameRate, opt);
     } else {
-      const video = { frameRate, width: { ideal: q.w }, height: { ideal: q.h }, facingMode: { ideal: $('facing').value } };
-      try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: true }); }
-      catch (e) { camAudioFailed = true; stream = await navigator.mediaDevices.getUserMedia({ video }); }
+      stream = await getCamStream(q, frameRate, camLevel);
+      const as = await getCamAudio(4000);
+      if (as) as.getAudioTracks().forEach(t => stream.addTrack(t)); else camAudioFailed = true;
+      fillCamList();   // agora com os nomes das câmeras
     }
   } catch (e) {
     if (kind === 'screen' && e && ['NotAllowedError', 'AbortError', 'SecurityError'].includes(e.name)) {
@@ -2110,8 +2243,12 @@ async function share(kind) {
 
   const vt = stream.getVideoTracks()[0];
   vt.contentHint = kind === 'screen' ? (q.fps >= 60 ? 'motion' : 'detail') : 'motion';
-  vt.onended = () => stopShare();
+  vt.onended = () => {
+    if (kind === 'cam' && myStream === stream && camLevel < 2) { camLevel++; msgK('camRecovering'); setTimeout(() => { if (myKind === 'cam' && myStream === stream) share('cam', true); }, 800); }   // câmera virtual caiu (ex.: Iriun reconectando): tenta de novo
+    else stopShare();
+  };
   showTile('me', myStream, null, true);
+  if (kind === 'cam') startCamWatch(stream);
   connIds().forEach(id => { if (verifiedConn(id)) callPeer(id); });
   broadcast({ t: 'sharing', on: true, kind });
   updateLocalNote();
@@ -2119,6 +2256,7 @@ async function share(kind) {
 }
 
 function stopShare() {
+  stopCamWatch();
   if (!myStream) return;
   const s = myStream;
   myStream = null; myKind = null;
@@ -2140,10 +2278,9 @@ async function qualityChanged() {
   if (!myStream) return;
   const vt = myStream.getVideoTracks()[0];
   try {
-    await vt.applyConstraints({
-      frameRate: { ideal: q.fps, max: q.fps },
-      width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h }
-    });
+    await vt.applyConstraints(myKind === 'cam'
+      ? { frameRate: { ideal: q.fps }, width: { ideal: q.w }, height: { ideal: q.h } }
+      : { frameRate: { ideal: q.fps, max: q.fps }, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } });
   } catch (e) {}
   vt.contentHint = myKind === 'screen' ? (q.fps >= 60 ? 'motion' : 'detail') : 'motion';
   applyQuality();
