@@ -1,14 +1,12 @@
-// NetShare — Worker que entrega credenciais TEMPORÁRIAS de TURN para o site (rota /turn-credentials).
-// Os segredos ficam só aqui (como Secret), nunca no index.html. Funciona com UM destes provedores:
+// NetShare — Worker que entrega credenciais de TURN para o site (rota /turn-credentials).
+// Os dados ficam só aqui (como Secrets), nunca no index.html. Pode usar VÁRIOS provedores ao mesmo tempo:
+// o navegador recebe todos e usa o que funcionar. Se a cota de um acabar, o outro continua.
 //
-//  A) Metered Open Relay (grátis, sem cartão), de um destes dois jeitos:
-//     A1) Credencial criada no painel (Username + Password) -> cadastre:
-//           METERED_USERNAME (texto) e METERED_PASSWORD (Secret)
-//     A2) API de credenciais -> cadastre o Secret:
-//           METERED_CREDENTIALS_URL = URL completa com a apiKey no final
-//                                     (…/api/v1/turn/credentials?apiKey=SUA_CHAVE)
-//  B) Cloudflare Realtime TURN (pede cartão) -> cadastre:
-//       TURN_KEY_ID (texto) e TURN_KEY_API_TOKEN (Secret)
+//  1) ExpressTURN (grátis)      -> Secrets: EXPRESSTURN_USERNAME, EXPRESSTURN_PASSWORD
+//                                  (opcional: EXPRESSTURN_HOST, padrão free.expressturn.com)
+//  2) Metered Open Relay (grátis)-> Secrets: METERED_USERNAME, METERED_PASSWORD
+//                                  (ou METERED_CREDENTIALS_URL com a apiKey)
+//  3) Cloudflare Realtime TURN   -> TURN_KEY_ID e TURN_KEY_API_TOKEN (Secret)
 //
 //  Opcional: ALLOWED_ORIGINS = sites autorizados, separados por vírgula
 //            (padrão: https://netshare.foryoulittle.workers.dev)
@@ -45,23 +43,45 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (request.method !== 'GET') return json({ error: 'method' }, 405);
     if (!originOk) return json({ error: 'origin' }, 403);
+
+    const asArray = d => Array.isArray(d) ? d : Array.isArray(d && d.iceServers) ? d.iceServers : d && d.iceServers ? [d.iceServers] : [];
     let list = [];
-    try {
-      if (env.METERED_CREDENTIALS_URL) {
+    let configured = 0;
+
+    // 1) ExpressTURN (senha fixa do painel)
+    if (env.EXPRESSTURN_USERNAME && env.EXPRESSTURN_PASSWORD) {
+      configured++;
+      const host = env.EXPRESSTURN_HOST || 'free.expressturn.com';
+      const cred = { username: env.EXPRESSTURN_USERNAME, credential: env.EXPRESSTURN_PASSWORD };
+      list.push(
+        { urls: `turn:${host}:3478`, ...cred },
+        { urls: `turn:${host}:3478?transport=tcp`, ...cred },
+      );
+    }
+
+    // 2) Metered Open Relay
+    if (env.METERED_CREDENTIALS_URL) {
+      configured++;
+      try {
         const r = await fetch(env.METERED_CREDENTIALS_URL, { cf: { cacheTtl: 0 } });
-        if (!r.ok) return json({ error: 'metered', status: r.status }, 502);
-        const d = await r.json();
-        list = Array.isArray(d) ? d : Array.isArray(d.iceServers) ? d.iceServers : d.iceServers ? [d.iceServers] : [];
-      } else if (env.METERED_USERNAME && env.METERED_PASSWORD) {
-        const cred = { username: env.METERED_USERNAME, credential: env.METERED_PASSWORD };
-        list = [
-          { urls: 'stun:stun.relay.metered.ca:80' },
-          { urls: 'turn:global.relay.metered.ca:80', ...cred },
-          { urls: 'turn:global.relay.metered.ca:80?transport=tcp', ...cred },
-          { urls: 'turn:global.relay.metered.ca:443', ...cred },
-          { urls: 'turns:global.relay.metered.ca:443?transport=tcp', ...cred },
-        ];
-      } else if (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
+        if (r.ok) list = list.concat(asArray(await r.json()));
+      } catch (e) { /* segue com os outros provedores */ }
+    } else if (env.METERED_USERNAME && env.METERED_PASSWORD) {
+      configured++;
+      const cred = { username: env.METERED_USERNAME, credential: env.METERED_PASSWORD };
+      list.push(
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        { urls: 'turn:global.relay.metered.ca:80', ...cred },
+        { urls: 'turn:global.relay.metered.ca:80?transport=tcp', ...cred },
+        { urls: 'turn:global.relay.metered.ca:443', ...cred },
+        { urls: 'turns:global.relay.metered.ca:443?transport=tcp', ...cred },
+      );
+    }
+
+    // 3) Cloudflare Realtime TURN
+    if (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
+      configured++;
+      try {
         const base = `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials`;
         const init = {
           method: 'POST',
@@ -70,21 +90,19 @@ export default {
         };
         let r = await fetch(base + '/generate-ice-servers', init);
         if (!r.ok) r = await fetch(base + '/generate', init);   // formato antigo da API
-        if (!r.ok) return json({ error: 'cloudflare', status: r.status }, 502);
-        const d = await r.json();
-        list = Array.isArray(d.iceServers) ? d.iceServers : d.iceServers ? [d.iceServers] : [];
-      } else {
-        return json({ error: 'worker sem METERED_USERNAME + METERED_PASSWORD (ou METERED_CREDENTIALS_URL, ou TURN_KEY_ID + TURN_KEY_API_TOKEN)' }, 500);
-      }
-    } catch (e) {
-      return json({ error: 'falha ao falar com o provedor de TURN' }, 502);
+        if (r.ok) list = list.concat(asArray(await r.json()));
+      } catch (e) { /* segue com os outros provedores */ }
+    }
+
+    if (!configured) {
+      return json({ error: 'worker sem provedor de TURN configurado (EXPRESSTURN_*, METERED_* ou TURN_KEY_*)' }, 500);
     }
 
     // a porta 53 é bloqueada por Chrome/Firefox e só atrasa a conexão: tira
     list = list
       .map(s => ({ ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(u => !/:53(\?|$)/.test(u)) }))
       .filter(s => s.urls.length);
-    if (!list.length) return json({ error: 'sem iceServers' }, 502);
+    if (!list.length) return json({ error: 'nenhum provedor de TURN respondeu' }, 502);
 
     return json({ iceServers: list, ttl: TTL });
   },
