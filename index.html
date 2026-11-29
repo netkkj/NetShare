@@ -166,7 +166,7 @@
   #room header h2 { margin: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); font-size: .9rem; font-weight: 600; }
   #msg { color: var(--warning); font-size: .84rem; }
   #status { opacity: .82; }
-  #btnLink { min-height: 38px; padding: 7px 12px; }
+  #btnLink, #btnTurn { min-height: 38px; padding: 7px 12px; }
   #grid { display: grid; gap: 10px; min-height: 0; min-width: 0; overflow: hidden; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   .tile { position: relative; min-height: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: #02040a; box-shadow: 0 18px 45px rgba(0,0,0,.28); animation: enter .35s ease both; }
   .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #02040a; }
@@ -445,6 +445,7 @@
   <label><span data-i18n="lblPass"></span> <input id="inPass" type="password" maxlength="64" autocomplete="off" data-i18n-ph="phPass"></label>
   <p id="joinErr"></p>
   <button id="btnJoin" data-i18n="btnJoin"></button>
+  <button id="btnTurnJoin" class="sec" data-i18n="turnBtn" type="button"></button>
   <p class="mut privacy-note"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 5 6v5c0 4.7 2.9 8.3 7 10 4.1-1.7 7-5.3 7-10V6l-7-3Z" stroke="currentColor" stroke-width="2"/><path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="joinNote"></span></p>
 </section>
 
@@ -458,6 +459,7 @@
     <span id="msg"></span>
     <span id="status" class="mut"></span>
     <button id="btnLink" class="sec" data-i18n="copyLink"></button>
+    <button id="btnTurn" class="sec" data-i18n="turnBtn" type="button"></button>
   </header>
 
   <div id="grid">
@@ -526,6 +528,38 @@
     <div class="dlg-actions">
       <button type="button" class="sec" id="shNo" data-i18n="shNo"></button>
       <button type="button" id="shGo" data-i18n="shGo"></button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dlgTurn" class="dlg" aria-labelledby="turnTitle">
+  <div class="dlg-in">
+    <div class="dlg-head">
+      <h2 id="turnTitle" data-i18n="turnTitle"></h2>
+      <button type="button" class="sec x" data-close="dlgTurn">✕</button>
+    </div>
+    <p class="mut" style="margin:0;font-size:.86rem" data-i18n="turnP1"></p>
+    <p class="mut" style="margin:0;font-size:.86rem" data-i18n="turnP2"></p>
+    <div>
+      <p style="margin:0 0 6px;font-weight:700;font-size:.9rem" data-i18n="turnStepsT"></p>
+      <ol class="mut" style="margin:0;padding-left:20px;font-size:.85rem;display:grid;gap:4px">
+        <li data-i18n="turnS1"></li>
+        <li data-i18n="turnS2"></li>
+        <li data-i18n="turnS3"></li>
+      </ol>
+    </div>
+    <div class="dlg-form">
+      <label><span data-i18n="turnLblHost"></span><input id="turnHost" maxlength="120" placeholder="free.expressturn.com:3478" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label><span data-i18n="turnLblUser"></span><input id="turnUser" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label><span data-i18n="turnLblPass"></span><input id="turnPass" type="password" maxlength="200" autocomplete="off"></label>
+      <p id="turnMsg" class="mut" style="margin:0;font-size:.84rem;min-height:1.2em" role="status"></p>
+    </div>
+    <p class="mut" style="margin:0;font-size:.86rem" data-i18n="turnPaid"></p>
+    <p class="mut" style="margin:0;font-size:.8rem" data-i18n="turnP3"></p>
+    <div class="dlg-actions">
+      <button type="button" class="sec" id="turnClear" data-i18n="turnClear"></button>
+      <button type="button" class="sec" data-close="dlgTurn" data-i18n="turnClose"></button>
+      <button type="button" id="turnSave" data-i18n="turnSave"></button>
     </div>
   </div>
 </dialog>
@@ -655,6 +689,19 @@ const I18N = {
   fillFields:'Preencha seu nome e o nome da sala.',
   eSecure:'Senha de sala só funciona em página segura (https). Abra o endereço https do site ou deixe a senha vazia.',
   libFail:'Não foi possível carregar a biblioteca de conexão. Verifique sua internet ou bloqueadores de anúncio e tente de novo.',
+  turnBtn:'Conexão e cota', turnTitle:'Conexão e cota do relay (TURN)',
+  turnP1:'Quando duas pessoas não conseguem se conectar direto (4G, redes de empresa ou escola, Wi-Fi fechado), o site usa servidores relay (TURN) gratuitos para a imagem aparecer. Esses servidores têm uma cota mensal limitada, dividida entre todo mundo que usa o site, e ela renova todo mês.',
+  turnP2:'Se a cota do site acabar, quem estiver em uma rede difícil pode ficar em “Conectando a imagem…”. Nesse caso você pode usar o seu próprio TURN grátis: ele gasta a cota da sua conta, e não a do site.',
+  turnStepsT:'Como criar o seu TURN (leva uns 2 minutos)',
+  turnS1:'Crie uma conta grátis em expressturn.com (uma conta por pessoa).',
+  turnS2:'Abra o Dashboard deles e copie o servidor, o usuário e a senha.',
+  turnS3:'Cole os três campos abaixo e clique em Salvar. Depois, recarregue a página.',
+  turnLblHost:'Servidor', turnLblUser:'Usuário', turnLblPass:'Senha',
+  turnP3:'Esses dados ficam salvos só neste navegador e não são enviados ao site. Se a sua cota acabar, ela volta no mês seguinte.',
+  turnPaid:'Quer bem mais cota só para você, e uma garantia extra de que não vai acabar? O plano pago do ExpressTURN custa 9 dólares por mês (5 TB, segundo o site deles; o preço pode mudar). A cota renova todo mês, tanto no grátis quanto no pago, e quanto ela dura depende do quanto você transmite.',
+  turnSave:'Salvar', turnClear:'Remover', turnClose:'Fechar',
+  turnSaved:'Salvo! Recarregue a página (F5) para usar o seu TURN.', turnCleared:'Removido. Recarregue a página (F5) para voltar ao TURN do site.',
+  turnInvalid:'Preencha servidor, usuário e senha.', turnActive:'Você está usando o seu próprio TURN.',
   roomLbl:'Sala:', copyLink:'Copiar link da sala', linkCopied:'Link copiado!', copyPrompt:'Copie o link da sala:',
   participants:'Participantes', emptyNone:'Ninguém está compartilhando ainda', emptyHidden:'Todas as telas estão ocultas',
   btnScreen:'Compartilhar tela', btnScreenRe:'Reiniciar tela', btnScreenNA:'Tela indisponível neste aparelho',
@@ -710,6 +757,19 @@ const I18N = {
   fillFields:'Fill in your name and the room name.',
   eSecure:'Room passwords only work on secure pages (https). Open the site\'s https address or leave the password empty.',
   libFail:'Could not load the connection library. Check your internet or ad blockers and try again.',
+  turnBtn:'Connection & quota', turnTitle:'Relay (TURN) connection and quota',
+  turnP1:'When two people cannot connect directly (mobile data, company or school networks, strict Wi-Fi), the site uses free relay servers (TURN) so the picture can show up. Those servers have a limited monthly quota shared by everyone using the site, and it renews every month.',
+  turnP2:'If the site quota runs out, people on difficult networks may get stuck on “Connecting the picture…”. In that case you can use your own free TURN: it uses your account quota, not the site one.',
+  turnStepsT:'How to create your own TURN (about 2 minutes)',
+  turnS1:'Create a free account at expressturn.com (one account per person).',
+  turnS2:'Open their Dashboard and copy the server, username and password.',
+  turnS3:'Paste the three fields below and click Save. Then reload the page.',
+  turnLblHost:'Server', turnLblUser:'Username', turnLblPass:'Password',
+  turnP3:'These details are stored only in this browser and are not sent to the site. If your quota runs out, it comes back next month.',
+  turnPaid:'Want much more quota just for you, and an extra guarantee it will not run out? ExpressTURN paid plan costs 9 dollars per month (5 TB, according to their site; the price may change). The quota renews every month, on both free and paid, and how long it lasts depends on how much you stream.',
+  turnSave:'Save', turnClear:'Remove', turnClose:'Close',
+  turnSaved:'Saved! Reload the page (F5) to use your TURN.', turnCleared:'Removed. Reload the page (F5) to go back to the site TURN.',
+  turnInvalid:'Fill in server, username and password.', turnActive:'You are using your own TURN.',
   roomLbl:'Room:', copyLink:'Copy room link', linkCopied:'Link copied!', copyPrompt:'Copy the room link:',
   participants:'Participants', emptyNone:'Nobody is sharing yet', emptyHidden:'All screens are hidden',
   btnScreen:'Share screen', btnScreenRe:'Restart screen', btnScreenNA:'Screen sharing unavailable on this device',
@@ -892,6 +952,23 @@ const CUSTOM_TURN = [];
 /* URL do Worker da Cloudflare que entrega o TURN (Cloudflare Realtime). Se o site e o Worker forem o mesmo
    (mesmo domínio), pode deixar assim. Se criar um Worker separado, troque pela URL dele + /turn-credentials. */
 const TURN_URL = 'https://netshare.foryoulittle.workers.dev/turn-credentials';
+/* TURN próprio da pessoa (opcional): ela cola servidor/usuário/senha do ExpressTURN no menu "Conexão e cota".
+   Fica só no navegador dela (localStorage) e gasta a cota da conta dela, não a do site. */
+const OWN_TURN_KEY = 'ns-own-turn';
+function ownTurnLoad() {
+  try {
+    const o = JSON.parse(localStorage.getItem(OWN_TURN_KEY) || 'null');
+    if (o && o.host && o.user && o.pass) return o;
+  } catch (e) {}
+  return null;
+}
+function ownTurnServers() {
+  const o = ownTurnLoad(); if (!o) return [];
+  let h = String(o.host).trim().replace(/^[a-z]+:\/\//i, '').replace(/^(turns?|stun):/i, '').replace(/[\/?].*$/, '');
+  if (!h) return [];
+  if (!/:\d+$/.test(h)) h += ':3478';
+  return [{ urls: ['turn:' + h, 'turn:' + h + '?transport=tcp'], username: String(o.user), credential: String(o.pass) }];
+}
 const PEER_OPTS = { config: { sdpSemantics: 'unified-plan', iceServers: [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -899,6 +976,7 @@ const PEER_OPTS = { config: { sdpSemantics: 'unified-plan', iceServers: [
   { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
   { urls: ['turn:freestun.net:3479', 'turn:freestun.net:5349'], username: 'free', credential: 'free' }   // reserva pública extra (instável; o TURN de verdade vem da função turn-credentials)
 ].concat(CUSTOM_TURN) } };
+PEER_OPTS.config.iceServers = ownTurnServers().concat(PEER_OPTS.config.iceServers);
 
 /* ---------- TURN confiável: credenciais temporárias vindas de uma Edge Function do Supabase ----------
    Os TURN públicos acima são só reserva (instáveis). Com a função "turn-credentials" publicada, o app usa
@@ -931,7 +1009,7 @@ function ensureIce(force) {
       }
       const list = (Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers]).filter(x => x && x.urls);
       if (!list.length) { iceFailAt = Date.now(); return; }
-      PEER_OPTS.config.iceServers = list
+      PEER_OPTS.config.iceServers = ownTurnServers().concat(list)
         .concat([{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }])
         .concat(CUSTOM_TURN);
       iceCache = { at: Date.now(), exp: Date.now() + Math.min(6 * 3600e3, (+j.ttl || 3600) * 500) };
@@ -941,6 +1019,30 @@ function ensureIce(force) {
   return icePending;
 }
 setInterval(() => { if (iceCache && Date.now() > iceCache.exp) ensureIce(true); }, 5 * 60e3);
+
+(function () {
+  const dlg = $('dlgTurn'); if (!dlg) return;
+  const say = k => { $('turnMsg').textContent = k ? T(k) : ''; };
+  const open = () => {
+    const o = ownTurnLoad();
+    $('turnHost').value = o ? o.host : ''; $('turnUser').value = o ? o.user : ''; $('turnPass').value = o ? o.pass : '';
+    say(o ? 'turnActive' : '');
+    try { dlg.showModal(); } catch (e) { dlg.setAttribute('open', ''); }
+  };
+  ['btnTurn', 'btnTurnJoin'].forEach(id => { const b = $(id); if (b) b.addEventListener('click', open); });
+  window.openTurnDlg = open;   // usado também pelo botão da barra lateral de servidores
+  $('turnSave').addEventListener('click', () => {
+    const host = $('turnHost').value.trim(), user = $('turnUser').value.trim(), pass = $('turnPass').value;
+    if (!host || !user || !pass) { say('turnInvalid'); return; }
+    try { localStorage.setItem(OWN_TURN_KEY, JSON.stringify({ host, user, pass })); } catch (e) {}
+    say('turnSaved');
+  });
+  $('turnClear').addEventListener('click', () => {
+    try { localStorage.removeItem(OWN_TURN_KEY); } catch (e) {}
+    $('turnHost').value = ''; $('turnUser').value = ''; $('turnPass').value = '';
+    say('turnCleared');
+  });
+})();
 
 const IS_CHROMIUM = /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent) && !/CriOS|FxiOS|iPhone|iPad|iPod/.test(navigator.userAgent);
 const kill = p => { try { p._dead = true; p.destroy(); } catch (e) {} };
@@ -1952,19 +2054,34 @@ function tuneSdp(sdp) {
   } catch (e) { return sdp; }
 }
 
-function applyQuality() {
+/* Economia de TURN: quando a conexão com um espectador está passando pelo relay (TURN), o vídeo para ele é limitado
+   a este teto, para não gastar a cota grátis. Conexões diretas continuam com a qualidade normal escolhida.
+   Quer gastar menos ainda? Diminua o número. Quer mais qualidade no relay? Aumente. (1e6 = 1 Mbps) */
+const RELAY_MAX_BPS = 1.0e6;
+async function isRelayed(pc) {
+  try {
+    const rs = await pc.getStats(); let sel = null;
+    rs.forEach(r => { if (!sel && r.type === 'transport' && r.selectedCandidatePairId) sel = rs.get(r.selectedCandidatePairId); });
+    if (!sel) rs.forEach(r => { if (!sel && r.type === 'candidate-pair' && (r.selected || r.nominated) && r.state === 'succeeded') sel = r; });
+    if (!sel) return false;
+    const lc = rs.get(sel.localCandidateId), rc = rs.get(sel.remoteCandidateId);
+    return !!((lc && lc.candidateType === 'relay') || (rc && rc.candidateType === 'relay'));
+  } catch (e) { return false; }
+}
+async function applyQuality() {
   if (!myStream) return;
   const q = qualitySettings();
   const n = Math.max(1, calls.size);
   const per = Math.round(Math.max(1.2e6, Math.min(q.base, q.base * 1.6 / n)));
-  calls.forEach(c => {
-    const pc = c.peerConnection; if (!pc) return;
+  for (const c of [...calls.values()]) {
+    const pc = c.peerConnection; if (!pc) continue;
+    const relayed = await isRelayed(pc);
     pc.getSenders().forEach(s => {
       if (!s.track || s.track.kind !== 'video') return;
       const p = s.getParameters();
       if (!p.encodings || !p.encodings.length) p.encodings = [{}];
       const e = p.encodings[0];
-      e.maxBitrate = per;
+      e.maxBitrate = relayed ? Math.min(per, RELAY_MAX_BPS) : per;
       e.maxFramerate = q.fps;
       const w = (s.track.getSettings && s.track.getSettings().width) || q.w;
       e.scaleResolutionDownBy = Math.max(1, w / q.w);
@@ -1972,8 +2089,9 @@ function applyQuality() {
         : (q.fps >= 60 ? 'maintain-framerate' : 'balanced');
       s.setParameters(p).catch(() => {});
     });
-  });
+  }
 }
+setInterval(() => { if (myStream && calls.size && !document.hidden) applyQuality(); }, 10000);
 let qTimers = [];
 function scheduleQuality() {
   qTimers.forEach(clearTimeout);
@@ -4980,6 +5098,7 @@ applyLang();
   #srvRail .sbtn { position: relative; flex: 0 0 auto; width: 48px; min-height: 48px; height: 48px; padding: 0; border: 0; border-radius: 16px; background: var(--surface); box-shadow: none; color: var(--fg); overflow: hidden; transition: border-radius .18s ease, background .18s ease; }
   #srvRail .sbtn:hover:not(:disabled), #srvRail .sbtn.on { border-radius: 12px; transform: none; box-shadow: 0 0 0 2px var(--acc); }
   #srvRail .sadd { font-size: 1.5rem; color: var(--ok); }
+  #srvRail .sturn { font-size: 1.15rem; }
   #srvRail .shome { font-size: 1.3rem; }
   .sicon { display: grid; place-items: center; width: 100%; height: 100%; font: 800 .95rem/1 'Manrope', sans-serif; }
   .sicon img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -5895,6 +6014,7 @@ function renderRail() {
     rail.append(gw);
   });
   const add = mk('+', () => dlgAdd(), 'sbtn sadd'); add.title = t('addServer'); rail.append(add);
+  { const tb = mk('📡', () => { if (window.openTurnDlg) window.openTurnDlg(); }, 'sbtn sturn'); tb.title = LL('Conexão e cota (TURN)', 'Connection & quota (TURN)'); rail.append(tb); }
   if (uid && A().myProfile()) rail.append(meBtn());
   if (siteOwner) { const ad = mk('🛡️', () => dlgAdmin(), 'sbtn sadmin'); ad.title = 'Painel do dono do site'; rail.append(ad); }
 }
