@@ -2560,6 +2560,11 @@ function showTile(id, stream, call, isLocal) {
           else if (!v.videoWidth && now - t.created > 2500) key = st && st.fail ? st.fail : (st && st.tries ? 'retryImg' : 'loadingImg');
           if (key) t.note.textContent = T(key);
           t.note.classList.toggle('hidden', !key);
+          const pc0 = t.call && t.call.peerConnection;
+          if (key && pc0) rxStats(pc0).then(r => {   // diagnóstico: mostra em que ponto a imagem trava
+            if (t.note && !t.note.classList.contains('hidden') && !t.video.videoWidth)
+              t.note.textContent = T(key) + '\n[ice ' + r.state + ' · ' + (r.pair || 'sem rota') + ' · ' + Math.round(r.bytes / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros]';
+          });
           if (v.paused && v.videoWidth && !hidden.has(id)) startRemotePlayback(t);
         }
         render();
@@ -2599,12 +2604,17 @@ function toggleHide(id) {
 const rx = new Map();
 const RX_STEPS = [9000, 20000, 35000];
 async function rxStats(pc) {
-  const o = { bytes: 0, state: '' };
+  const o = { bytes: 0, state: '', pk: 0, fd: 0, lost: 0, conn: '', pair: '' };
   try {
-    o.state = pc.iceConnectionState;
-    (await pc.getStats()).forEach(r => {
-      if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') o.bytes += r.bytesReceived || 0;
+    o.state = pc.iceConnectionState; o.conn = pc.connectionState || '';
+    const rs = await pc.getStats(); const all = [];
+    rs.forEach(r => {
+      all.push(r);
+      if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') { o.bytes += r.bytesReceived || 0; o.pk += r.packetsReceived || 0; o.fd += r.framesDecoded || 0; o.lost += r.packetsLost || 0; }
     });
+    const sel = all.find(r => r.type === 'transport' && r.selectedCandidatePairId);
+    const pr = sel ? rs.get(sel.selectedCandidatePairId) : all.find(r => r.type === 'candidate-pair' && (r.selected || r.nominated) && r.state === 'succeeded');
+    if (pr) { const lc = rs.get(pr.localCandidateId), rc = rs.get(pr.remoteCandidateId); o.pair = (lc ? lc.candidateType : '?') + '→' + (rc ? rc.candidateType : '?'); }
   } catch (e) {}
   return o;
 }
