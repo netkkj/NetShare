@@ -2561,7 +2561,7 @@ function showTile(id, stream, call, isLocal) {
           if (key) t.note.textContent = T(key);
           t.note.classList.toggle('hidden', !key);
           if (key && st && st.last) { const r = st.last;   // diagnóstico: mostra em que ponto a imagem trava
-            t.note.textContent = T(key) + '\n[v3 · ice ' + (r.state || '?') + ' · ' + (r.pair || 'sem rota') + ' · ' + Math.round((st.maxB || 0) / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros · tentativa ' + st.tries + ']'; }
+            t.note.textContent = T(key) + '\n[v3 · ice ' + (r.state || '?') + ' · ' + (r.pair || 'sem rota') + ' · ' + (r.lc || '') + ' · remotos ' + (r.rcn || 0) + ' · ' + Math.round((st.maxB || 0) / 1024) + ' KB · ' + r.pk + ' pacotes · ' + r.fd + ' quadros · tentativa ' + st.tries + ']'; }
           else if (key) t.note.textContent = T(key) + '\n[v3 · sem dados da conexão]';
           if (v.paused && v.videoWidth && !hidden.has(id)) startRemotePlayback(t);
         }
@@ -2602,7 +2602,7 @@ function toggleHide(id) {
 const rx = new Map();
 const RX_STEPS = [9000, 20000, 35000];
 async function rxStats(pc) {
-  const o = { bytes: 0, state: '', pk: 0, fd: 0, lost: 0, conn: '', pair: '' };
+  const o = { bytes: 0, state: '', pk: 0, fd: 0, lost: 0, conn: '', pair: '', lc: '', rcn: 0 };
   try {
     o.state = pc.iceConnectionState; o.conn = pc.connectionState || '';
     const rs = await pc.getStats(); const all = [];
@@ -2610,6 +2610,9 @@ async function rxStats(pc) {
       all.push(r);
       if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') { o.bytes += r.bytesReceived || 0; o.pk += r.packetsReceived || 0; o.fd += r.framesDecoded || 0; o.lost += r.packetsLost || 0; }
     });
+    const lcs = { host: 0, srflx: 0, relay: 0, prflx: 0 }; let rcn = 0;
+    all.forEach(r => { if (r.type === 'local-candidate' && lcs[r.candidateType] != null) lcs[r.candidateType]++; if (r.type === 'remote-candidate') rcn++; });
+    o.lc = 'local h' + lcs.host + '/s' + lcs.srflx + '/r' + lcs.relay; o.rcn = rcn;
     const sel = all.find(r => r.type === 'transport' && r.selectedCandidatePairId);
     const pr = sel ? rs.get(sel.selectedCandidatePairId) : all.find(r => r.type === 'candidate-pair' && (r.selected || r.nominated) && r.state === 'succeeded');
     if (pr) { const lc = rs.get(pr.localCandidateId), rc = rs.get(pr.remoteCandidateId); o.pair = (lc ? lc.candidateType : '?') + '→' + (rc ? rc.candidateType : '?'); }
