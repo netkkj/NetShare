@@ -3826,6 +3826,15 @@ const ACC_I18N = {
   accBadCreds:'E-mail ou senha incorretos.', accNotConfirmed:'Confirme seu e-mail antes de entrar.',
   accWeakPass:'Use uma senha com pelo menos 8 caracteres.', accBadEmail:'Digite um e-mail válido.', accCaptcha:'Marque a caixa "Sou humano" para continuar.', accCaptchaFail:'Não foi possível carregar a verificação anti-robô. Desative bloqueadores de anúncio e tente de novo.',
   accBadUser:'Nome de usuário: 3 a 20 caracteres, só letras minúsculas, números e _.',
+  accPassLen:'A senha precisa ter pelo menos {n} caracteres.',
+  accPassChars:'Essa senha não atende às regras de segurança do site. Misture letras minúsculas, MAIÚSCULAS, números e símbolos.',
+  accPassPwned:'Essa senha já apareceu em vazamentos de dados e foi bloqueada. Escolha outra, bem diferente.',
+  accRate:'Muitas tentativas em pouco tempo. Aguarde um minuto e tente de novo.',
+  accRateWait:'Muitas tentativas. Aguarde {s}s para tentar de novo.',
+  accEmailRate:'O limite de e-mails de confirmação foi atingido agora. Tente de novo em alguns minutos.',
+  accMailNotAuth:'O envio de e-mails do site ainda não foi configurado. Avise o dono do site.',
+  accCaptchaBad:'A verificação anti-robô falhou. Marque a caixa de novo e tente outra vez.',
+  accUserExists:'Já existe uma conta com esse e-mail. Use a aba Entrar.',
   accErr:'Não foi possível concluir: {e}',
   accSetPass:'Definir nova senha', accSaveNewPass:'Salvar nova senha', accPassChanged:'Senha alterada.',
   pfTitle:'Seu perfil', pfBanner:'Trocar banner', pfAvatar:'Trocar foto', pfRemove:'Remover',
@@ -3864,6 +3873,15 @@ const ACC_I18N = {
   accBadCreds:'Wrong email or password.', accNotConfirmed:'Confirm your email before signing in.',
   accWeakPass:'Use a password with at least 8 characters.', accBadEmail:'Enter a valid email.', accCaptcha:'Tick the "I am human" box to continue.', accCaptchaFail:'Could not load the anti-bot check. Disable ad blockers and try again.',
   accBadUser:'Username: 3 to 20 characters, lowercase letters, numbers and _ only.',
+  accPassLen:'The password must have at least {n} characters.',
+  accPassChars:'That password does not meet the site security rules. Mix lowercase letters, UPPERCASE letters, numbers and symbols.',
+  accPassPwned:'That password appeared in data leaks and was blocked. Choose a different one.',
+  accRate:'Too many attempts in a short time. Wait a minute and try again.',
+  accRateWait:'Too many attempts. Wait {s}s to try again.',
+  accEmailRate:'The confirmation email limit was reached just now. Try again in a few minutes.',
+  accMailNotAuth:'Sending emails is not set up on the site yet. Let the site owner know.',
+  accCaptchaBad:'The anti-bot check failed. Tick the box again and retry.',
+  accUserExists:'An account with that email already exists. Use the Sign in tab.',
   accErr:'Could not finish: {e}',
   accSetPass:'Set new password', accSaveNewPass:'Save new password', accPassChanged:'Password changed.',
   pfTitle:'Your profile', pfBanner:'Change banner', pfAvatar:'Change photo', pfRemove:'Remove',
@@ -4358,10 +4376,51 @@ window.Acc = (() => {
   const validEmail = s => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s);
   function authError(error) {
     const m = String(error && error.message || '').toLowerCase();
-    if (m.includes('invalid login')) return ['accBadCreds'];
-    if (m.includes('not confirmed')) return ['accNotConfirmed'];
-    if (m.includes('password') && (m.includes('least') || m.includes('weak') || m.includes('short'))) return ['accWeakPass'];
+    const code = String(error && error.code || '').toLowerCase();
+    const reasons = Array.isArray(error && error.reasons) ? error.reasons : [];
+    const status = error && error.status;
+    if (code === 'invalid_credentials' || m.includes('invalid login')) return ['accBadCreds'];
+    if (code === 'email_not_confirmed' || m.includes('not confirmed')) return ['accNotConfirmed'];
+    /* limites do Supabase (o e-mail embutido deles manda pouquíssimos por hora) */
+    if (code === 'over_email_send_rate_limit' || m.includes('email rate limit')) return ['accEmailRate'];
+    if (code === 'over_request_rate_limit' || status === 429 || m.includes('rate limit') || m.includes('too many') || m.includes('for security purposes')) {
+      const sec = (m.match(/(\d+)\s*second/) || [])[1];
+      return sec ? ['accRateWait', { s: sec }] : ['accRate'];
+    }
+    if (code === 'email_address_not_authorized' || m.includes('not authorized')) return ['accMailNotAuth'];
+    if (code === 'user_already_exists' || m.includes('already registered')) return ['accUserExists'];
+    if (code === 'email_address_invalid' || (m.includes('email address') && m.includes('invalid'))) return ['accBadEmail'];
+    if (code === 'captcha_failed' || m.includes('captcha')) return ['accCaptchaBad'];
+    /* senha recusada pelo Supabase: descobre o MOTIVO real (tamanho, tipos de caractere ou senha vazada) */
+    if (code === 'weak_password' || (m.includes('password') && (m.includes('least') || m.includes('weak') || m.includes('short') || m.includes('should contain')))) {
+      if (reasons.includes('pwned') || m.includes('easy to guess') || m.includes('pwned') || m.includes('leaked') || m.includes('known to be weak')) return ['accPassPwned'];
+      if (reasons.includes('characters') || m.includes('character of each') || m.includes('should contain')) return ['accPassChars'];
+      const n = (m.match(/at least (\d+)/) || [])[1];
+      if (reasons.includes('length') || n) return ['accPassLen', { n: n || 8 }];
+      return ['accPassChars'];
+    }
     return ['accErr', { e: (error && error.message) || String(error) }];
+  }
+
+  /* depois de um rate limit, trava o botão com contagem regressiva em vez de deixar a pessoa insistir */
+  let coolUntil = 0, coolTm = 0;
+  function startCooldown(sec) {
+    coolUntil = Date.now() + Math.max(5, Math.min(300, sec)) * 1000;
+    clearInterval(coolTm);
+    const submit = $('authSubmit');
+    submit.disabled = true;
+    const tick = () => {
+      const left = Math.ceil((coolUntil - Date.now()) / 1000);
+      if (left <= 0) { clearInterval(coolTm); submit.disabled = false; msgTo('authMsg', null); return; }
+      msgTo('authMsg', 'accRateWait', 'err', { s: left });
+    };
+    tick(); coolTm = setInterval(tick, 1000);
+  }
+  function showAuthErr(error) {
+    const [k, v] = authError(error);
+    if (k === 'accRateWait') return startCooldown(+v.s || 60);
+    if (k === 'accRate') return startCooldown(60);
+    msgTo('authMsg', k, 'err', v);
   }
 
   async function oauth(provider) {
@@ -4377,7 +4436,7 @@ window.Acc = (() => {
     const pass = $('auPass').value;
     msgTo('authMsg', null);
     if (mode !== 'reset' && !validEmail(email)) return msgTo('authMsg', 'accBadEmail', 'err');
-    if (pass.length < 8) return msgTo('authMsg', 'accWeakPass', 'err');
+    if (mode !== 'in' && pass.length < 8) return msgTo('authMsg', 'accPassLen', 'err', { n: 8 });
     const un = $('auUser').value.trim().toLowerCase();
     if (mode === 'up' && un && !USER_RE.test(un)) return msgTo('authMsg', 'accBadUser', 'err');
 
@@ -4388,7 +4447,7 @@ window.Acc = (() => {
     try {
       if (mode === 'reset') {
         const { error } = await sb.auth.updateUser({ password: pass });
-        if (error) { const [k, v] = authError(error); return msgTo('authMsg', k, 'err', v); }
+        if (error) return showAuthErr(error);
         msgTo('authMsg', 'accPassChanged', 'ok');
         setTimeout(() => $('dlgAuth').close(), 1200);
       } else if (mode === 'up') {
@@ -4396,18 +4455,18 @@ window.Acc = (() => {
           email, password: pass,
           options: { data: un ? { username: un } : {}, emailRedirectTo: redirectUrl(), ...capOpts() }
         });
-        if (error) { const [k, v] = authError(error); return msgTo('authMsg', k, 'err', v); }
+        if (error) return showAuthErr(error);
         if (!data.session) msgTo('authMsg', 'accConfirm', 'ok');
         else $('dlgAuth').close();
       } else {
         const { error } = await sb.auth.signInWithPassword({ email, password: pass, options: capOpts() });
-        if (error) { const [k, v] = authError(error); return msgTo('authMsg', k, 'err', v); }
+        if (error) return showAuthErr(error);
         $('dlgAuth').close();
       }
     } catch (err) {
       msgTo('authMsg', 'accErr', 'err', { e: err && err.message || String(err) });
     } finally {
-      submit.disabled = false;
+      submit.disabled = Date.now() < coolUntil;
       if (mode !== 'reset') resetCaptcha();
     }
   }
@@ -4418,7 +4477,7 @@ window.Acc = (() => {
     if (capOn && !capToken) return msgTo('authMsg', 'accCaptcha', 'err');
     try {
       const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirectUrl(), ...capOpts() });
-      if (error) { const [k, v] = authError(error); msgTo('authMsg', k, 'err', v); }
+      if (error) showAuthErr(error);
       else msgTo('authMsg', 'accResetSent', 'ok');   // mesma resposta exista a conta ou não
     } catch (err) {
       msgTo('authMsg', 'accErr', 'err', { e: err && err.message || String(err) });
@@ -5043,7 +5102,7 @@ window.Acc = (() => {
     $('acMailBtn').onclick = () => { $('acMailBox').hidden = !$('acMailBox').hidden; $('acPassBox').hidden = true; msgTo('acMsg', null); };
     $('acPassOk').onclick = async () => {
       const a = $('acPass1').value, b = $('acPass2').value;
-      if (a.length < 8) return msgTo('acMsg', 'accWeakPass', 'err');
+      if (a.length < 8) return msgTo('acMsg', 'accPassLen', 'err', { n: 8 });
       if (a !== b) return msgTo('acMsg', 'acPassMismatch', 'err');
       const { error } = await sb.auth.updateUser({ password: a });
       if (error) { const [k, v] = authError(error); return msgTo('acMsg', k, 'err', v); }
