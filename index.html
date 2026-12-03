@@ -2489,8 +2489,7 @@ async function share(kind, auto) {
       stream = await getScreenStream(q, frameRate, opt);
     } else {
       stream = await getCamStream(q, frameRate, camLevel);
-      const as = await getCamAudio(4000);
-      if (as) as.getAudioTracks().forEach(t => stream.addTrack(t)); else camAudioFailed = true;
+      // sem áudio dentro do vídeo da câmera: a voz já vai pela chamada do microfone, e mandar o mesmo som duas vezes fazia quem assiste ouvir duplicado (retorno/eco)
       fillCamList();   // agora com os nomes das câmeras
     }
   } catch (e) {
@@ -2507,6 +2506,7 @@ async function share(kind, auto) {
   else if (kind === 'cam' && !hasAudio && camAudioFailed) msgK('camNoAudio');
   else msg('');
   setTimeout(() => { if (['camNoAudio', 'noSysAudio'].includes(msgKey())) msg(''); }, 6000);
+  if (kind === 'cam' && !auto && !micStream) micStart();   // antes o som saía junto da câmera; agora liga o microfone normal (você pode desligar no botão)
 
   const vt = stream.getVideoTracks()[0];
   vt.contentHint = kind === 'screen' ? (q.fps >= 60 ? 'motion' : 'detail') : 'motion';
@@ -3050,7 +3050,7 @@ function doRender() {
     else {
       if (t.res) text += ' · ' + t.res;
       if (t.fps) text += ' · ' + t.fps + ' fps';
-      if (t.stream && t.stream.getAudioTracks().length === 0) text += ' · ' + T('noAudio');
+      if (t.stream && t.stream.getAudioTracks().length === 0 && kind !== 'cam') text += ' · ' + T('noAudio');
     }
     if (t._lt !== text) { t._lt = text; t.label.textContent = text; }
     if (window.NS && NS.applyTag) { const pf = me ? (window.Acc && Acc.myProfile && Acc.myProfile()) : (people.get(bid) || {}).prof; NS.applyTag(t.label, pf && pf.username); }   // pronome na frente do nome
@@ -3527,7 +3527,11 @@ function tagEditor(host, init, getName, getNs, onChange, opts) {
   return { refresh, get: () => ({ tag: cur, file: img ? img.file : null, type: img ? img.type : null, url: img ? img.url : null }) };
 }
 
-return { clean, cleanTag, buildTag, apply, applyTag, setMine, setFor, editor, tagEditor, style, tr, paintAll };
+function refreshAll() {   // alguém mudou o perfil: esquece o cache (fonte, cor, pronome) e busca de novo o que está na tela
+  cache.forEach(e => { if (!e.own) e.t = 0; });
+  document.querySelectorAll('[data-nsu],[data-nst]').forEach(n => { const u = n.dataset.nsu || n.dataset.nst; if (u) want(u); });
+}
+return { clean, cleanTag, buildTag, apply, applyTag, setMine, setFor, editor, tagEditor, style, tr, paintAll, refreshAll };
 })();
 </script>
 <style>
@@ -5198,6 +5202,7 @@ window.Acc = (() => {
       toDelete.forEach(([b, p]) => bg(sb.storage.from(b).remove([p])));
       await loadMe();
       paint();
+      try { if (window.Srv && Srv.profileAnnounce) Srv.profileAnnounce(); } catch (e) {}   // todo mundo atualiza na hora
       $('dlgProfile').close();
       if (nsMissing) alert(NS.tr('needV10'));
       if (pfxMissing) alert('Os efeitos não foram salvos (' + pfxMissing + '). O resto do perfil foi salvo.');
@@ -7068,11 +7073,30 @@ function dlgPins() {
 $('svPins').onclick = dlgPins;
 $('svMembers').onclick = e => { e.stopPropagation(); const m = $('svMem'), on = !m.classList.contains('open'); m.classList.toggle('open', on); if (on) $('svSide').classList.remove('open'); };
 document.addEventListener('pointerdown', e => { const m = $('svMem'); if (m && m.classList.contains('open') && !m.contains(e.target) && !$('svMembers').contains(e.target)) m.classList.remove('open'); }, true);
+/* ----- perfil em tempo real: quem salva o perfil avisa todo mundo online, que atualiza sem recarregar a página ----- */
+let profCh = null, profT = 0;
+function profStop() { clearTimeout(profT); if (profCh) { try { sb().removeChannel(profCh); } catch (e) {} profCh = null; } }
+function profStart() {
+  profStop();
+  try { profCh = sb().channel('ns-profiles', { config: { broadcast: { self: false } } }).on('broadcast', { event: 'changed' }, () => profilesChanged()).subscribe(); } catch (e) { profCh = null; }
+}
+function profilesChanged() {
+  clearTimeout(profT);
+  profT = setTimeout(() => {
+    if (!uid) return;
+    try { if (cur) loadMembers(); } catch (e) {}   // nome, foto e cartão dos membros do servidor aberto
+    try { dmLoadInbox(); } catch (e) {}            // conversas privadas
+    try { frLoad(); } catch (e) {}                 // amigos
+    try { if (window.NS && NS.refreshAll) NS.refreshAll(); } catch (e) {}   // fonte, cor e pronome dos nomes
+  }, 400);
+}
+function profileAnnounce() { try { if (profCh) profCh.send({ type: 'broadcast', event: 'changed', payload: { u: uid } }); } catch (e) {} }
 function onAuth(id) {
   if (id === uid) { if (uid) renderRail(); return; }
+  if (!id) profStop();
   uid = id; siteOwner = false; frStop(); dmStop(); grpStop(); closeView(); servers = []; renderRail(); syncRail();
   if (!id) { navOn = false; try { localStorage.removeItem(NAV_KEY); } catch (e) {} presStop(); try { callForget(); } catch (e) {} return; }
-  presStart(); checkOwner(); frStart(); dmStart(); grpStart();
+  presStart(); checkOwner(); frStart(); dmStart(); grpStart(); profStart();
   loadServers().then(() => {
     const c = sessionStorage.getItem('sala-convite');
     if (c) { sessionStorage.removeItem('sala-convite'); navOn = true; dlgAdd(c); }
@@ -11465,7 +11489,7 @@ async function dlgRanking() {
     });
   });
 }
-return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voiceRank, voiceMyRank, voiceSig, soundsFor, soundUrl, canSounds, openSounds: () => { if (cur) dlgSounds(); } };
+return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voiceRank, voiceMyRank, voiceSig, soundsFor, soundUrl, canSounds, openSounds: () => { if (cur) dlgSounds(); } };
 })();
 </script>
 
