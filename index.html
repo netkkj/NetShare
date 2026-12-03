@@ -482,6 +482,7 @@
       <span>NetShare</span>
     </div>
     <h2><span data-i18n="roomLbl"></span> <span id="roomName"></span></h2>
+    <span id="roomTimer" class="mut roomtimer" aria-live="off"></span>
     <span id="msg"></span>
     <span id="status" class="mut"></span>
     <button id="btnLink" class="sec" data-i18n="copyLink"></button>
@@ -533,6 +534,7 @@
     <div class="mut vo"><button type="button" id="volBtn" class="sec vbtn" data-i18n-title="volMute" aria-pressed="false"></button> <input id="vol" type="range" min="0" max="100" value="100" style="width:70px;padding:0;vertical-align:middle">
       <select id="outMode" data-i18n-title="outTitle" style="vertical-align:middle">
       <option value="phone" data-i18n="outPhone"></option><option value="speaker" data-i18n="outSpeaker"></option><option value="pc" data-i18n="outPc" selected></option></select></div>
+    <button id="btnSfx" class="sec" type="button"></button>
     <span class="sp"></span>
     <button id="btnLeave" class="sec" data-i18n="btnLeave"></button>
   </div>
@@ -913,6 +915,50 @@ function T(k, v) {
   return s;
 }
 
+/* =====================  EFEITOS SONOROS DA CALL  ===================== */
+function fmtDur(ms) {   // 75000 -> "1:15" · 3725000 -> "1:02:05"
+  const t = Math.max(0, Math.floor((+ms || 0) / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), x = t % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0');
+}
+window.NSFx = (() => {
+  const OFF = 'ns-sfx-off', ON = 'ns-sfx-on';
+  let ac = null, hushUntil = 0; const last = new Map();
+  const key = u => String(u || '').toLowerCase();
+  const rd = () => { try { const a = JSON.parse(localStorage.getItem(OFF) || '[]'); return new Set(Array.isArray(a) ? a.filter(x => typeof x === 'string').slice(0, 500) : []); } catch (e) { return new Set(); } };
+  const wr = set => { try { localStorage.setItem(OFF, JSON.stringify([...set].slice(0, 500))); } catch (e) {} };
+  const enabled = () => { try { return localStorage.getItem(ON) !== '0'; } catch (e) { return true; } };
+  const setEnabled = v => { try { localStorage.setItem(ON, v ? '1' : '0'); } catch (e) {} };
+  const personOff = u => !!u && rd().has(key(u));
+  const setPerson = (u, off) => { u = key(u); if (!u) return; const st = rd(); if (off) st.add(u); else st.delete(u); wr(st); };
+  const ctx = () => {
+    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    return ac;
+  };
+  /* cada som = lista de [frequência Hz, duração s] tocada em sequência */
+  const SND = {
+    join: [[660, .09], [880, .13]], leave: [[880, .09], [587, .15]],
+    selfjoin: [[523, .08], [659, .08], [784, .15]], selfleave: [[784, .08], [587, .08], [392, .18]],
+    mute: [[330, .11]], unmute: [[660, .11]], deaf: [[300, .09], [220, .13]], undeaf: [[440, .09], [587, .11]],
+    share: [[700, .07], [990, .11]], unshare: [[700, .07], [500, .11]]
+  };
+  function tone(c, f, t0, d, vol) {
+    const o = c.createOscillator(), g = c.createGain(); o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol, t0 + .012); g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+    o.connect(g); g.connect(c.destination); o.start(t0); o.stop(t0 + d + .02);
+  }
+  function play(kind, user) {
+    if (!enabled() || !SND[kind]) return;
+    const now = Date.now(); if (now < hushUntil && kind !== 'selfleave') return;
+    if (user && personOff(user)) return;                               // efeito sonoro dessa pessoa está desativado
+    const k = kind + ':' + key(user); if (now - (last.get(k) || 0) < 600) return; last.set(k, now);
+    const c = ctx(); if (!c) return;
+    let t = c.currentTime + .01; SND[kind].forEach(([f, d]) => { tone(c, f, t, d + .06, .16); t += d; });
+  }
+  return { play, hush(ms) { hushUntil = Date.now() + ms; }, personOff, setPerson, enabled, setEnabled,
+    tx: (pt, en, es) => { const l = String(typeof lang === 'string' ? lang : 'pt-BR'); return l.startsWith('en') ? en : l.startsWith('es') ? (es || en) : pt; } };
+})();
+
 let curMsg = { k: null, v: null };
 function msg(text) { curMsg = { k: null, v: null }; $('msg').textContent = text || ''; }
 function msgK(k, v) { curMsg = { k, v }; $('msg').textContent = T(k, v); }
@@ -1117,6 +1163,7 @@ const slug = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(
 const slotOf = id => { const m = /_(\d+)$/.exec(id || ''); return m ? +m[1] : 999; };
 const norm = s => String(s || '').trim().toLowerCase();
 const myAge = () => performance.now() - joinedAt;
+let callT0 = 0, sessT0 = 0;   // callT0 = início da call (o mais antigo que eu já vi); sessT0 = quando EU entrei (não zera se a conexão cair e reconectar)
 const isOwner = () => !!myId && own.id === myId;
 
 /* =====================  ENTRADA NA SALA  ===================== */
@@ -1174,6 +1221,7 @@ $('btnJoin').onclick = async () => {
   $('join').classList.add('hidden');
   $('room').classList.remove('hidden');
   updateButtons();
+  sessT0 = 0; callT0 = 0;
   start();
 };
 
@@ -1202,6 +1250,7 @@ async function start() {
   closeAll(); resetState();
   leaving = false;
   joinedAt = performance.now();
+  if (!sessT0) { sessT0 = joinedAt; callT0 = joinedAt; try { NSFx.play('selfjoin'); } catch (e) {} }   // reconexão automática não conta como entrar de novo
   await ensureIce();
   if (leaving || tok !== startTok) return;
   claimSlot(0);
@@ -1502,10 +1551,12 @@ async function onHello(c, d) {
   }
   c.verified = true; c.theyOlder = theyAreOlder;
   clearTimeout(c.vt);
-  if (!people.has(id)) {
+  const isNewPeer = !people.has(id);
+  if (isNewPeer) {
     people.set(id, { name, sharing: !!d.sharing, kind: d.sharing && (d.kind === 'cam' || d.kind === 'screen') ? d.kind : null,
                      cid, slot: cleanNum(d.slot, 0, MAX_SLOTS), since: performance.now() - theirs, mic: !!d.mic, deaf: !!d.deaf });
   }
+  if (isNewPeer && myAge() > 3500) setTimeout(() => { if (people.has(id)) peerFx('join', id); }, 700);   // som de "entrou" (espera o perfil chegar para saber se esse som está desativado)
   console.info('[NetShare] hello recebido de', name, { sid: typeof d.sid === 'string', fx: d.fx || null, ns: d.ns || null, ver: d.ver });
   if (window.Acc && typeof d.sid === 'string') Acc.verify(id, d.sid, { fx: typeof d.fx === 'string' ? d.fx.slice(0, 60) : '', ns: d.ns && typeof d.ns === 'object' ? d.ns : null, tag: d.tag && typeof d.tag === 'object' ? d.tag : null });
   const cur = conns.get(id);
@@ -1550,6 +1601,7 @@ function kickOut(reason) {
 
 function broadcast(m) { connIds().forEach(id => { const c = verifiedConn(id); if (c) { try { c.send(m); } catch (e) {} } }); }
 function drop(id) {
+  if (people.has(id) && !leaving) peerFx('leave', id);
   conns.delete(id); people.delete(id); pendingCalls.delete(id); hidden.delete(id); rx.delete(id);
   const c = calls.get(id); if (c) c.close(); calls.delete(id);
   const vc = vcalls.get(id); if (vc) { try { vc.close(); } catch (e) {} } vcalls.delete(id); dropVoiceIn(id); pendingVoice.delete(id);
@@ -1802,6 +1854,7 @@ const uvol = (() => {
 })();
 const uvKey = id => { const p = people.get(id), u = p && p.prof && p.prof.username; return typeof u === 'string' && u ? u.toLowerCase() : null; };
 function userGain(id) { const k = uvKey(id), x = k && uvol[k]; return x ? (x.m ? 0 : x.v) : 1; }
+function peerFx(kind, id) { try { NSFx.play(kind, uvKey(id)); } catch (e) {} }
 window.NSVoice = {
   canVol: volSupported,
   here(name) {   // essa pessoa está na minha call agora? (call privada, canal de voz de servidor ou call de grupo)
@@ -1949,7 +2002,7 @@ async function micStartInner() {
     return;
   }
   if (tok !== micTok || leaving || modOf(myKeys()).m) { s.getTracks().forEach(t => t.stop()); return; }
-  micStream = s;
+  micStream = s; try { NSFx.play('unmute'); } catch (e) {}
   s.getAudioTracks().forEach(t => { t.onended = () => { if (micStream === s) micStop(); }; });
   lastVoiceTry.clear();
   fillMicList();   // agora com os nomes dos microfones
@@ -1960,7 +2013,7 @@ async function micStartInner() {
 function micStop() {
   micTok++;
   if (!micStream) return;
-  const s = micStream; micStream = null;
+  const s = micStream; micStream = null; try { NSFx.play('mute'); } catch (e) {}
   s.getTracks().forEach(t => { t.onended = null; try { t.stop(); } catch (e) {} });
   [...vcalls.values()].forEach(c => { try { c.close(); } catch (e) {} });
   vcalls.clear(); lastVoiceTry.clear();
@@ -1969,7 +2022,7 @@ function micStop() {
 }
 function setSelfDeaf(on) {
   if (modOf(myKeys()).d) return;   // ensurdecido por moderador: só o moderador libera
-  selfDeaf = !!on;
+  selfDeaf = !!on; try { NSFx.play(selfDeaf ? 'deaf' : 'undeaf'); } catch (e) {}
   syncAudio();
   broadcast({ t: 'vstate', mic: !!micStream, deaf: selfDeaf });
   updateButtons(); render();
@@ -2395,7 +2448,7 @@ async function share(kind, auto) {
   showTile('me', myStream, null, true);
   if (kind === 'cam') startCamWatch(stream);
   connIds().forEach(id => { if (verifiedConn(id)) callPeer(id); });
-  broadcast({ t: 'sharing', on: true, kind });
+  broadcast({ t: 'sharing', on: true, kind }); try { NSFx.play('share'); } catch (e) {}
   updateLocalNote();
   updateButtons(); render();
 }
@@ -2404,7 +2457,7 @@ function stopShare() {
   stopCamWatch();
   if (!myStream) return;
   const s = myStream;
-  myStream = null; myKind = null;
+  myStream = null; myKind = null; try { NSFx.play('unshare'); } catch (e) {}
   s.getTracks().forEach(t => { t.onended = null; t.stop(); });
   hasAudio = false;
   const list = [...calls.values()]; calls.clear(); list.forEach(c => c.close());
@@ -2445,6 +2498,15 @@ $('btnCam').onclick = () => share('cam');
 $('btnStop').onclick = stopShare;
 
 function leaveRoom() {
+  try {   // som de saída + quanto tempo a pessoa ficou na call
+    if (sessT0 && !$('room').classList.contains('hidden')) {
+      const stay = fmtDur(performance.now() - sessT0);
+      NSFx.play('selfleave');
+      toast('⏱ ' + NSFx.tx('Você ficou ' + stay + ' na call', 'You stayed ' + stay + ' in the call', 'Estuviste ' + stay + ' en la llamada'));
+    }
+    NSFx.hush(1500);
+  } catch (e) {}
+  callT0 = 0; sessT0 = 0;
   stopShare();
   micStop(); selfDeaf = false; modMap.clear(); dcMap.clear(); prevMyMod = { m: 0, d: 0 };
   leaving = true;
@@ -2454,6 +2516,26 @@ function leaveRoom() {
   $('join').classList.remove('hidden');
 }
 $('btnLeave').onclick = leaveRoom;
+
+/* ----- tempo na call (você + a call inteira) e botão dos efeitos sonoros ----- */
+function tickTimer() {
+  const box = $('roomTimer'); if (!box || $('room').classList.contains('hidden') || !sessT0) return;
+  const now = performance.now(); let t0 = Math.min(callT0 || sessT0, sessT0);
+  people.forEach(p => { if (p.since && p.since < t0) t0 = p.since; });
+  callT0 = t0;                                                          // guarda o mais antigo: não zera se quem abriu a call sair
+  const a = NSFx.tx('você: ', 'you: ', 'tú: '), b = NSFx.tx('call ativa há ', 'call active for ', 'llamada activa hace ');
+  const txt = '⏱ ' + a + fmtDur(now - sessT0) + ' · ' + b + fmtDur(now - t0);
+  if (box.textContent !== txt) box.textContent = txt;
+  document.querySelectorAll('#people .ptime').forEach(n => { const v = +n.dataset.since; if (v) n.textContent = fmtDur(now - v); });
+}
+setInterval(tickTimer, 1000);
+function paintSfx() {
+  const bt = $('btnSfx'), on = NSFx.enabled();
+  bt.textContent = on ? '🔔' : '🔕'; bt.setAttribute('aria-pressed', String(on));
+  bt.title = NSFx.tx(on ? 'Efeitos sonoros da call: ligados' : 'Efeitos sonoros da call: desligados', on ? 'Call sound effects: on' : 'Call sound effects: off', on ? 'Efectos de sonido: activados' : 'Efectos de sonido: desactivados');
+}
+$('btnSfx').onclick = () => { NSFx.setEnabled(!NSFx.enabled()); paintSfx(); if (NSFx.enabled()) NSFx.play('join'); };
+paintSfx();
 window.addEventListener('beforeunload', () => { leaving = true; closeAll(); });
 
 function updateButtons() {
@@ -2849,6 +2931,8 @@ function renderPeople() {
       b.textContent = kind === 'cam' ? T('badgeCam') : T('badgeScreen');
       right.append(b);
     }
+    { const sn = you ? sessT0 : ((people.get(id) || {}).since || 0);   // há quanto tempo essa pessoa está na call
+      if (sn) { const tm = document.createElement('span'); tm.className = 'ptime'; tm.dataset.since = String(sn); tm.title = NSFx.tx('Tempo na call', 'Time in call', 'Tiempo en la llamada'); tm.textContent = fmtDur(performance.now() - sn); right.prepend(tm); } }
     if (right.children.length) top.append(right);
     li.append(top);
     if (!you) {
@@ -5182,6 +5266,19 @@ window.Acc = (() => {
   }
 
   /* volume / silêncio só dessa pessoa: aparece quando ela está na minha call (privada, servidor ou grupo) */
+  function sfxCtl(p) {   // liga/desliga só os efeitos sonoros (entrar/sair da call) dessa pessoa
+    const F = window.NSFx, un = p && p.username ? String(p.username).toLowerCase() : '';
+    if (!F || !un) return null;
+    const b = el('button'); b.type = 'button'; b.className = 'sec pc-sfx'; b.style.marginTop = '8px';
+    const paint = () => {
+      const off = F.personOff(un);
+      b.textContent = (off ? '🔕 ' : '🔔 ') + F.tx(off ? 'Efeito sonoro dela: desativado' : 'Efeito sonoro dela: ativado', off ? 'Their sound effect: off' : 'Their sound effect: on', off ? 'Su efecto de sonido: desactivado' : 'Su efecto de sonido: activado');
+      b.title = F.tx('Liga ou desliga o som de entrar e sair da call só dessa pessoa', 'Turns the join/leave call sound for this person on or off', 'Activa o desactiva el sonido de entrar y salir de la llamada solo de esta persona');
+      b.setAttribute('aria-pressed', String(!off));
+    };
+    b.onclick = () => { F.setPerson(un, !F.personOff(un)); paint(); if (!F.personOff(un)) F.play('join'); };
+    paint(); return b;
+  }
   function voiceCtl(p) {
     const V = window.NSVoice, un = p && p.username ? String(p.username).toLowerCase() : '';
     if (!V || !un || !V.here(un)) return null;
@@ -5314,7 +5411,7 @@ window.Acc = (() => {
     /* é o meu próprio cartão: edito o perfil aqui mesmo, sem voltar à página principal */
     const mine = !!(session && me && ((p.user_id && p.user_id === session.user.id) || (p.username && p.username === me.username)));
     if (!mine && session && me && window.NSTr) info.append(NSTr.personBtn(p, async () => { if (!p.username) return null; const { data } = await sb.from('profiles').select('id').eq('username', String(p.username).toLowerCase()).maybeSingle(); return data && data.id; }));   // traduzir mensagens desta pessoa (opcional)
-    if (!mine) { const vc = voiceCtl(p); if (vc) info.append(vc); }   // volume / silêncio só dessa pessoa (se ela está na minha call)
+    if (!mine) { const vc = voiceCtl(p); if (vc) info.append(vc); const sx = sfxCtl(p); if (sx) info.append(sx); }   // volume / silêncio só dessa pessoa (se ela está na minha call)
     if (!mine && session && me) { const mu = el('div', 'pc-mut hidden'); info.append(mu); fillMutuals(p, info, mu); }   // amigos e servidores em comum
     if (mine) {
       const eb = btn('accEdit', '', () => { $('dlgCard').close(); openProfile(); });
@@ -6321,7 +6418,7 @@ function srvRefresh(quiet) {
     const id = cur && cur.id; if (!id) return;
     try {
       await loadServers(); if (!cur || cur.id !== id) return;
-      if (quiet) { const r = await sb().rpc('list_members', { p_server: id }); if (!cur || cur.id !== id) return; if (JSON.stringify(r.data || []) !== JSON.stringify(mem)) loadMembers(); }
+      if (quiet) { const r = await sb().rpc('list_members', { p_server: id }); if (!cur || cur.id !== id) return; if (JSON.stringify(r.data || []) !== memRaw) loadMembers(); }
       else loadMembers();
       await Promise.all([loadRoles(), loadEmojis(), loadEveryone(), loadFeatures()]);
       if (cur && cur.id === id) renderChans();
@@ -6352,6 +6449,7 @@ const vpMap = new Map(); let vpViewId = null; const vpSess = Math.random().toStr
 var callActive = null;
 let chansSrv = null;   // id do servidor a que pertence a lista 'chans' carregada
 let voiceCh = null, uid = null, servers = [], cur = null, chans = [], mem = [], chan = null, rt = null, rt2 = null, myRole = 'member', voiceJoin = false, lastSend = 0;
+let nickMap = new Map(), memRaw = '';   // apelidos por servidor (user_id -> apelido)
 let roles = [], mroles = new Map(), emojis = [], siteOwner = false;
 let cats = [];   // categorias de canais do servidor aberto
 let collapsed = new Set(); try { collapsed = new Set(JSON.parse(localStorage.getItem('sala-cat-off') || '[]')); } catch (e) {}
@@ -6704,6 +6802,9 @@ function srvTypSync() {   // um canal de "digitando" por canal de texto aberto
 /* ===== menções: @pessoa e @everyone ===== */
 let everyonePolicy = 'admins';
 const unreadMent = new Map();
+/* cargo marcável: @nome_do_cargo (sem acento, espaços viram _) */
+const roleSlug = r => String(r && r.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32).toLowerCase();
+const roleBySlug = w => { w = String(w || '').toLowerCase(); return w.length >= 2 ? (roles.find(r => roleSlug(r) === w) || null) : null; };
 const EVERY_RE = /(^|[^\w@\/.])@everyone(?!\w)/i;
 const canEveryone = () => everyonePolicy === 'all' || (everyonePolicy === 'owner' ? myRole === 'owner' : isAdm());
 const everyoneMsg = () => everyonePolicy === 'owner' ? LL('Só o dono do servidor pode usar @everyone aqui.', 'Only the server owner can use @everyone here.') : LL('Só administradores podem usar @everyone aqui.', 'Only admins can use @everyone here.');
@@ -6714,8 +6815,11 @@ async function loadEveryone() {
   if (cur === s) { everyonePolicy = pol; s.everyone_policy = pol; }
 }
 function mentionsMe(text) {
-  const re = /(^|[^\w@\/.])@([A-Za-z0-9_]{3,20})(?!\w)/g, me = myUser(), str = String(text || ''); let m;
-  while ((m = re.exec(str))) { const w = m[2].toLowerCase(); if (w === 'everyone' || (me && w === me)) return true; }
+  const re = /(^|[^\w@\/.])@([A-Za-z0-9_]{2,32})(?!\w)/g, me = myUser(), str = String(text || ''); let m;
+  while ((m = re.exec(str))) {
+    const w = m[2].toLowerCase(); if (w === 'everyone' || (me && w === me)) return true;
+    const rl = roleBySlug(w); if (rl && uid && hasRole(uid, rl.id)) return true;     // marcaram um cargo que eu tenho
+  }
   return false;
 }
 function markMention(d, r) { d.classList.toggle('mentioned', !!r && !!uid && r.user_id !== uid && mentionsMe(r.content)); }
@@ -6751,6 +6855,7 @@ function noteMention(r, open) {
       const b = mk('', () => mentPick(it), 'mrow2' + (i === ment.idx ? ' on' : ''));
       b.onpointerdown = e => e.preventDefault();           // não tira o foco do campo
       if (it.k === 'everyone') b.append(el('span', 'mev', '@'), el('b', '', 'everyone'), el('span', 'mut', LL('avisa todos deste canal', 'notifies everyone in this channel')));
+      else if (it.k === 'role') { const dot = el('span', 'rdot'); dot.style.setProperty('--c', it.r.color); b.append(el('span', 'mev', '@'), dot, el('b', '', it.r.name), el('span', 'mut', LL('cargo', 'role'))); }
       else { const nmB = el('b', '', it.m.display_name); if (it.m.username && window.NS) NS.apply(nmB, it.m.username); b.append(A().avatar(it.m, 26), nmB, el('span', 'mut', '@' + it.m.username)); }
       mentBox.append(b);
     });
@@ -6758,7 +6863,7 @@ function noteMention(r, open) {
     const on = mentBox.querySelector('.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
   };
   function mentPick(it) {
-    const start = ment.start, pos = ti.selectionStart, ins = '@' + (it.k === 'everyone' ? 'everyone' : it.m.username) + ' ';
+    const start = ment.start, pos = ti.selectionStart, ins = '@' + (it.k === 'everyone' ? 'everyone' : it.k === 'role' ? roleSlug(it.r) : it.m.username) + ' ';
     const v = ti.value.slice(0, start) + ins + ti.value.slice(pos);
     mentClose(); if (v.length > ti.maxLength) return;
     ti.value = v; ti.focus(); ti.setSelectionRange(start + ins.length, start + ins.length); fit();
@@ -6771,6 +6876,7 @@ function noteMention(r, open) {
     if (canEveryone() && 'everyone'.startsWith(q)) items.push({ k: 'everyone' });
     const pre = x => x.username.toLowerCase().startsWith(q) ? 1 : 0;
     mem.filter(x => x.username && (pre(x) || String(x.display_name || '').toLowerCase().includes(q))).sort((a, b) => pre(b) - pre(a)).slice(0, 8).forEach(x => items.push({ k: 'u', m: x }));
+    roles.filter(r => { const sl = roleSlug(r); return sl.length >= 2 && (sl.startsWith(q) || String(r.name).toLowerCase().includes(q)); }).slice(0, 4).forEach(r => items.push({ k: 'role', r }));
     if (!items.length) return mentClose();
     ment = { start, items, idx: ment && ment.start === start ? Math.min(ment.idx, items.length - 1) : 0 };
     mentRender();
@@ -6984,7 +7090,12 @@ async function loadMembers() {
   const s = cur; if (!s) return;
   const { data } = await sb().rpc('list_members', { p_server: s.id });
   if (cur !== s) return;
-  mem = data || [];
+  mem = data || []; memRaw = JSON.stringify(mem);
+  try {   // apelido: troca só o nome mostrado NESTE servidor
+    const nr = await sb().rpc('ns_list_nicknames', { p_server: s.id }); if (cur !== s) return;
+    nickMap = new Map(); if (!nr.error) (nr.data || []).forEach(x => { if (x && x.nickname) nickMap.set(x.user_id, String(x.nickname).slice(0, 32)); });
+  } catch (e) { nickMap = new Map(); }
+  mem.forEach(m => { m.real_name = m.display_name; const k = nickMap.get(m.user_id); if (k) m.display_name = k; });
   if (vsrv && s.id === vsrv) vmem = mem;
   const m = mem.find(x => x.user_id === uid);
   if (!m) { closeView(); loadServers(); return; }   // fui expulso
@@ -7011,7 +7122,7 @@ async function loadRoles() {
   loadChans().then(() => { if (cur === s) { renderChans(); applyWriteState(); } });     // cargos mudaram: canais privados podem aparecer ou sumir
 }
 function repaintNames() {
-  $('svMsgs').querySelectorAll('.msg').forEach(d => { const nm = d.querySelector('.mname'); if (nm) paintName(nm, d.dataset.uid, (memOf(d.dataset.uid) || {}).username); paintRoleTag(d); });
+  $('svMsgs').querySelectorAll('.msg').forEach(d => { const nm = d.querySelector('.mname'); if (nm) { const mm0 = memOf(d.dataset.uid); if (mm0 && mm0.display_name && !nm.children.length && nm.textContent !== mm0.display_name) nm.textContent = mm0.display_name; paintName(nm, d.dataset.uid, (mm0 || {}).username); } paintRoleTag(d); });
 }
 /* etiqueta do cargo mais alto (por posição) na frente do nome, em cada mensagem */
 function paintRoleTag(d) {
@@ -7612,17 +7723,28 @@ function vozNode(path, secs) {   // player dentro da mensagem
   const sp = mk('1x', () => { rate = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1; sp.textContent = rate + 'x'; if (au) au.playbackRate = rate; }, 'vspd');
   rg.type = 'range'; rg.min = 0; rg.max = 1000; rg.value = 0; pl.title = LL('Ouvir', 'Play'); sp.title = LL('Velocidade', 'Speed');
   const dur = () => au && isFinite(au.duration) && au.duration > 0 ? au.duration : secs || 1;
-  const stop = () => { if (au) au.pause(); };
+  let ctxP = null;   // plano B: se o navegador não toca o arquivo no <audio>, decodifica e toca pelo WebAudio
+  const stop = () => { if (au) au.pause(); if (ctxP) { const c = ctxP; ctxP = null; try { c.src.onended = null; c.src.stop(); } catch (e) {} try { c.ac.close(); } catch (e) {} pl.textContent = '▶'; } };
+  const viaCtx = async () => {
+    try {
+      const buf = await vozDecode(await (await fetch(url)).blob()), AC = window.AudioContext || window.webkitAudioContext, ac = new AC(), src = ac.createBufferSource();
+      src.buffer = buf; src.playbackRate.value = rate; src.connect(ac.destination);
+      if (ac.resume) await ac.resume();
+      ctxP = { ac, src }; pl.textContent = '⏸'; if (vozStop && vozStop !== stop) vozStop(); vozStop = stop;
+      src.onended = () => { if (ctxP && ctxP.src === src) { ctxP = null; pl.textContent = '▶'; try { ac.close(); } catch (e) {} } };
+      src.start();
+    } catch (e) { pl.textContent = '▶'; toast(LL('Não foi possível tocar este áudio.', 'Could not play this audio.')); }
+  };
   const get = () => {
     if (au) return au; au = new Audio(); au.preload = 'none'; au.src = url; au.playbackRate = rate;
     au.onplay = () => { pl.textContent = '⏸'; if (vozStop && vozStop !== stop) vozStop(); vozStop = stop; };
     au.onpause = () => { pl.textContent = '▶'; };
     au.onended = () => { au.currentTime = 0; rg.value = 0; tm.textContent = vozFmt(secs); pl.textContent = '▶'; };
     au.ontimeupdate = () => { rg.value = Math.min(1000, au.currentTime / dur() * 1000); tm.textContent = vozFmt(au.currentTime); };
-    au.onerror = () => { pl.textContent = '▶'; toast(LL('Não foi possível tocar este áudio.', 'Could not play this audio.')); };
+    au.onerror = () => { pl.textContent = '▶'; if (!ctxP) viaCtx(); };
     return au;
   };
-  const tog = () => { const a = get(); if (a.paused) a.play().catch(() => {}); else a.pause(); };
+  const tog = () => { if (ctxP) return stop(); const a = get(); a.muted = false; a.volume = 1; if (a.paused) a.play().catch(() => { if (!ctxP) viaCtx(); }); else a.pause(); };
   rg.oninput = () => { const a = get(); try { a.currentTime = rg.value / 1000 * dur(); } catch (e) {} };
   const tr = mk('📝', () => runTr(), 'vspd'), box = el('div', 'vtr hidden'); let busy = false;
   tr.title = LL('Transcrever e traduzir (grátis, no seu aparelho)', 'Transcribe and translate (free, on your device)'); tr.setAttribute('aria-label', tr.title);
@@ -7694,9 +7816,120 @@ function vozSend(ta, form, tk) {
   if (v.length > (ta.maxLength > 0 ? ta.maxLength : 1000)) return toast(LL('Mensagem grande demais para anexar o áudio.', 'Message too long to attach the audio.'));
   ta.value = v; ta.dispatchEvent(new Event('input')); form.requestSubmit();
 }
+/* ----- arquivos nos chats (uploader próprio + serviços alternativos) ----- */
+const FILE_RE = /^\[arq:([0-9a-f-]{36}\/[A-Za-z0-9._-]{1,80})\|(\d{1,10})\|([A-Za-z0-9%._~!*'()-]{1,240})\]$/;
+const FILE_HOST = /^(www\.|app\.|files\.|litter\.|download\d*\.|store\d*\.)?(mediafire\.com|gofile\.io|catbox\.moe|tmpfiles\.org|mega\.nz|drive\.google\.com|dropbox\.com|we\.tl|wetransfer\.com|1drv\.ms|pixeldrain\.com)$/i;
+const fileSize = n => { n = +n || 0; return n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B'; };
+const fileIcon = ext => /^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext) ? '🖼️' : /^(mp4|webm|mov|mkv|avi)$/.test(ext) ? '🎞️' : /^(mp3|wav|ogg|m4a|flac)$/.test(ext) ? '🎵' : /^(zip|rar|7z|tar|gz)$/.test(ext) ? '🗜️' : /^(pdf|docx?|xlsx?|pptx?|txt|md)$/.test(ext) ? '📄' : /^(exe|msi|apk|bat|sh)$/.test(ext) ? '⚙️' : '📎';
+function fileLinkOk(line) {   // linha que é só um link de hospedagem de arquivos conhecida
+  if (!/^https?:\/\/\S+$/i.test(line)) return null;
+  try { const u = new URL(line); return FILE_HOST.test(u.hostname) ? u : null; } catch (e) { return null; }
+}
+function fileCard(name, sub, href, dl) {
+  const w = el('div', 'fmsg'), ext = (String(name).split('.').pop() || '').toLowerCase();
+  const ic = el('span', 'fic', fileIcon(ext)), tx = el('div', 'ftx'), nm = el('b', '', name), sm = el('small', 'mut', sub);
+  tx.append(nm, sm);
+  const a = el('a', 'fdl', '⬇'); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; a.title = dl; a.setAttribute('aria-label', dl);
+  w.append(ic, tx, a); return w;
+}
+function fileNode(path, size, enc) {
+  let name = LL('arquivo', 'file'); try { name = decodeURIComponent(enc) || name; } catch (e) {}
+  const url = A().imgUrl('chat-files', path);
+  if (!url) { const w = el('div', 'fmsg'); w.textContent = '📎 ' + LL('Arquivo indisponível', 'File unavailable'); return w; }
+  const ext = (name.split('.').pop() || '').toLowerCase(), wrap = el('div', 'fwrap');
+  if (/^(png|jpe?g|gif|webp)$/.test(ext)) {   // imagem aparece direto na conversa
+    const a = el('a', 'fimg'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; const im = new Image(); im.alt = name; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer'; im.src = url; a.append(im); wrap.append(a);
+  }
+  wrap.append(fileCard(name, fileSize(size) + ' · NetShare', url + '?download=' + encodeURIComponent(name), LL('Baixar', 'Download')));
+  return wrap;
+}
+function fileLinkNode(u) {
+  let name = u.hostname.replace(/^www\./, ''); try { const last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || ''); if (last) name = last; } catch (e) {}
+  return fileCard(name, u.hostname.replace(/^www\./, '') + ' · ' + LL('link externo', 'external link'), u.href, LL('Abrir / baixar', 'Open / download'));
+}
+function xhrUp(url, fd, onp) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest(); x.open('POST', url);
+    if (x.upload) x.upload.onprogress = e => { if (e.lengthComputable) onp(e.loaded / e.total); };
+    x.onload = () => (x.status >= 200 && x.status < 300) ? ok(x.responseText) : no(new Error('HTTP ' + x.status));
+    x.onerror = () => no(new Error('rede/CORS')); x.send(fd);
+  });
+}
+const FILE_PROV = [   // [id, rótulo pt, rótulo en, limite em bytes (0 = sem limite conhecido)]
+  ['own', 'NetShare (próprio) — até 50 MB', 'NetShare (own) — up to 50 MB', 52428800],
+  ['gofile', 'Gofile — alternativo, arquivos grandes', 'Gofile — alternative, large files', 0],
+  ['catbox', 'Catbox — alternativo, até 200 MB', 'Catbox — alternative, up to 200 MB', 209715200],
+  ['tmp', 'tmpfiles.org — alternativo, temporário', 'tmpfiles.org — alternative, temporary', 104857600],
+  ['link', 'Link externo (MediaFire, Mega, Drive…)', 'External link (MediaFire, Mega, Drive…)', 0]
+];
+function dlgFile(form, ta) {
+  if (ta.disabled) return;
+  modal(LL('Enviar arquivo', 'Send file'), (w, close) => {
+    const pick = el('input'); pick.type = 'file';
+    const prov = el('select'); FILE_PROV.forEach(([k, pt, en]) => { const o = el('option', '', LL(pt, en)); o.value = k; prov.append(o); });
+    const link = el('input'); link.type = 'url'; link.placeholder = 'https://www.mediafire.com/file/…'; link.maxLength = 400; link.hidden = true;
+    const hint = el('small', 'mut'), bar = el('div', 'fprog'), fill = el('i'); bar.append(fill); bar.hidden = true;
+    const open = mk(LL('Abrir o MediaFire para enviar', 'Open MediaFire to upload'), () => window.open('https://www.mediafire.com/upload/', '_blank', 'noopener'), 'sec'); open.hidden = true;
+    const go = mk(LL('Enviar', 'Send'), () => send(), '');
+    const sync = () => {
+      const k = prov.value; link.hidden = open.hidden = k !== 'link'; pick.hidden = k === 'link';
+      hint.textContent = k === 'link'
+        ? LL('Alguns serviços (como o MediaFire) não aceitam envio direto por aqui: envie o arquivo no site deles e cole o link. O link aparece como cartão de arquivo na conversa.', 'Some services (like MediaFire) do not accept direct uploads from here: upload the file on their site and paste the link. The link shows as a file card in the chat.')
+        : k === 'own' ? LL('O arquivo fica guardado no NetShare e todo mundo da conversa consegue baixar.', 'The file is stored on NetShare and everyone in the chat can download it.')
+        : LL('Serviço de terceiros: se ele bloquear o envio pelo navegador, use o NetShare (próprio) ou o link externo.', 'Third-party service: if it blocks uploads from the browser, use NetShare (own) or the external link.');
+    };
+    prov.onchange = sync; sync();
+    const finish = tok => { close(); vozSend(ta, form, tok); };
+    async function send() {
+      const k = prov.value, spec = FILE_PROV.find(x => x[0] === k);
+      if (k === 'link') {
+        const u = fileLinkOk(link.value.trim()) || (() => { try { const x = new URL(link.value.trim()); return /^https?:$/.test(x.protocol) ? x : null; } catch (e) { return null; } })();
+        if (!u) return toast(LL('Cole um link válido (começa com https://).', 'Paste a valid link (starts with https://).'));
+        return finish(u.href);
+      }
+      const f = pick.files && pick.files[0]; if (!f) return toast(LL('Escolha um arquivo primeiro.', 'Choose a file first.'));
+      if (spec[3] && f.size > spec[3]) return toast(LL('Arquivo grande demais para esse serviço (' + fileSize(f.size) + ').', 'File too large for this service (' + fileSize(f.size) + ').'));
+      go.disabled = true; prov.disabled = true; pick.disabled = true; bar.hidden = false; fill.style.width = '4%'; hint.textContent = LL('Enviando…', 'Uploading…');
+      const prog = x => { fill.style.width = Math.max(4, Math.round(x * 100)) + '%'; };
+      const fd = new FormData();
+      try {
+        let tok = '';
+        if (k === 'own') {
+          const { data: u } = await sb().auth.getUser(), id = u && u.user && u.user.id; if (!id) throw new Error('login');
+          const ext = ((f.name.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1] || 'bin').toLowerCase(), path = id + '/' + Date.now() + '-' + rndHex(4) + '.' + ext;
+          fill.style.width = '40%';
+          const up = await sb().storage.from('chat-files').upload(path, f, { contentType: f.type || 'application/octet-stream', cacheControl: '31536000', upsert: false });
+          if (up.error) throw up.error;
+          tok = '[arq:' + path + '|' + f.size + '|' + encodeURIComponent(f.name).slice(0, 200) + ']';
+        } else if (k === 'gofile') {
+          fd.append('file', f); const r = JSON.parse(await xhrUp('https://upload.gofile.io/uploadfile', fd, prog)), pg = r && r.data && (r.data.downloadPage || r.data.page);
+          if (!pg) throw new Error('resposta inesperada'); tok = pg;
+        } else if (k === 'catbox') {
+          fd.append('reqtype', 'fileupload'); fd.append('fileToUpload', f); const r = (await xhrUp('https://catbox.moe/user/api.php', fd, prog)).trim();
+          if (!/^https:\/\//.test(r)) throw new Error(r.slice(0, 80) || 'resposta inesperada'); tok = r;
+        } else {
+          fd.append('file', f); const r = JSON.parse(await xhrUp('https://tmpfiles.org/api/v1/upload', fd, prog)), u0 = r && r.data && r.data.url;
+          if (!u0) throw new Error('resposta inesperada'); tok = String(u0).replace(/^http:/, 'https:').replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+        }
+        fill.style.width = '100%'; finish(tok);
+      } catch (e) {
+        go.disabled = false; prov.disabled = false; pick.disabled = false; bar.hidden = true;
+        const m = String((e && e.message) || e);
+        hint.textContent = (/not found|bucket/i.test(m) ? LL('Falta rodar a migração SQL v41 no Supabase (arquivo migracao_v41_arquivos_apelidos.sql).', 'The v41 SQL migration still needs to be run in Supabase (migracao_v41_arquivos_apelidos.sql).')
+          : k === 'own' ? LL('Não deu para enviar: ', 'Upload failed: ') + m : LL('Esse serviço não aceitou o envio pelo navegador (' + m + '). Tente o NetShare (próprio) ou use "Link externo".', 'This service did not accept the upload from the browser (' + m + '). Try NetShare (own) or use "External link".'));
+      }
+    }
+    w.append(el('p', 'mut', LL('Escolha onde guardar o arquivo:', 'Choose where to store the file:')), prov, pick, link, open, hint, bar, go);
+  });
+}
+function fileAttach(form, ta, before) {   // botão 📎 no campo de mensagem
+  const b = mk('📎', () => dlgFile(form, ta), 'sec vmic vfile'); b.title = LL('Enviar arquivo', 'Send file'); b.setAttribute('aria-label', b.title);
+  if (before && before.parentNode === form) form.insertBefore(b, before); else form.append(b);
+}
 function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gravar → ouvir → enviar
   const mic = mk('🎤', () => start(), 'sec vmic'); mic.title = LL('Gravar áudio', 'Record audio');
   const go = form.querySelector('button[type="submit"]'); if (go) form.insertBefore(mic, go); else form.append(mic);
+  fileAttach(form, ta, mic);
   const bar = el('div', 'vbar'); let st = null;
   const vozEl = s => s.acc + (s.paused ? 0 : Date.now() - s.seg);   // tempo gravado, sem contar as pausas
   const busy = on => bar.querySelectorAll('button').forEach((b, i) => { b.disabled = on && i > 0; });   // o 🗑 continua valendo durante o envio
@@ -7712,7 +7945,11 @@ function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gra
     if (st || ta.disabled) return;
     if (!navigator.mediaDevices || !window.MediaRecorder) return toast(LL('Este navegador não consegue gravar áudio.', 'This browser cannot record audio.'));
     st = { wait: true }; let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    try {
+      const gum = c => navigator.mediaDevices.getUserMedia({ audio: c }), base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      let dev = ''; try { dev = localStorage.getItem('sala-mic') || ''; } catch (e) {}   // o MESMO microfone escolhido na sala (antes pegava o padrão do sistema, que podia estar mudo)
+      try { stream = await gum(dev ? Object.assign({ deviceId: { exact: dev } }, base) : base); } catch (e0) { stream = await gum(true); }
+    }
     catch (e) { st = null; return toast(LL('Não deu para usar o microfone. Libere a permissão no navegador.', 'Could not use the microphone. Allow access in the browser.')); }
     const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'].find(m => MediaRecorder.isTypeSupported(m)) || '';
     let rec; try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
@@ -7746,7 +7983,7 @@ function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gra
     s.tk = setInterval(() => {
       if (!form.isConnected) return end();
       const sec = vozEl(s) / 1000; tm.textContent = vozFmt(sec);
-      let r = .2; if (data) { s.an.getByteTimeDomainData(data); let m = 0; for (const v of data) m = Math.max(m, Math.abs(v - 128)); r = Math.min(1, m / 60 + .08); }
+      let r = .2; if (data) { s.an.getByteTimeDomainData(data); let m = 0; for (const v of data) m = Math.max(m, Math.abs(v - 128)); if (!s.paused) s.peak = Math.max(s.peak || 0, m / 128); r = Math.min(1, m / 60 + .08); }
       if (!s.paused) { s.lv.push(r); if (s.lv.length > 36) s.lv.shift(); }
       [...lv.children].forEach((b, i) => { const v = s.lv[s.lv.length - 36 + i]; b.style.height = Math.round((v == null ? .08 : v) * 100) + '%'; });
       if (sec >= VOZ_MAX && s.rec.state !== 'inactive') s.rec.stop();
@@ -7761,6 +7998,7 @@ function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gra
     s.blob = new Blob(s.chunks, { type: s.base });
     if (s.secs < 1 || s.blob.size < 600) { end(); return toast(LL('Áudio muito curto.', 'Audio too short.')); }
     s.orig = s.blob; s.osecs = s.secs; s.oext = s.ext; s.obase = s.base;   // original, para voltar ao "Normal"
+    if ((s.peak || 0) < .02) toast(LL('Quase não captei som do microfone. Confira o microfone escolhido (ou se ele está mudo) antes de enviar.', 'Almost no sound was picked up. Check the selected microphone (or if it is muted) before sending.'));
     paintReview(s);
   }
   function paintReview(s) {   // ouvir antes de enviar
@@ -7794,6 +8032,16 @@ function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gra
     bar.append(del, pl, rg, tm, fxb, ok, fx);
     const send = async () => {
       if (s.sending) return; s.sending = true; au.pause(); busy(true);
+      if (s.blob === s.orig) {   // gravação "normal": confere se o arquivo realmente tem voz; se não tiver, refaz a partir da captura direta (que não depende do codec do navegador)
+        let ok = false, pk = 0;
+        try { const bf = await vozDecode(s.blob), d = bf.getChannelData(0); for (let i = 0; i < d.length; i += 5) pk = Math.max(pk, Math.abs(d[i])); ok = pk >= .004; } catch (e) { ok = false; }
+        if (!ok) {
+          const pb = vozPcm(s);
+          if (pb) { try { const r = await vozFx(pb, 'normal'); s.blob = vozWav(r); s.secs = Math.max(1, Math.round(r.duration)); s.ext = 'wav'; s.base = 'audio/wav'; } catch (e) {} }
+          else if ((s.peak || 0) < .02 && !confirm(LL('Esse áudio parece estar mudo. Enviar mesmo assim?', 'This audio seems to be silent. Send anyway?'))) { s.sending = false; busy(false); return; }
+        }
+        if (st !== s) return;
+      }
       const { data: u } = await sb().auth.getUser(), id = u && u.user && u.user.id;
       const path = id + '/' + Date.now() + '-' + rndHex(4) + '.' + s.ext;
       const up = id ? await sb().storage.from('voice-messages').upload(path, s.blob, { contentType: s.base, cacheControl: '31536000', upsert: false }) : { error: { message: 'login' } };
@@ -7830,23 +8078,25 @@ function isJumbo(s) {
   const rest = full.replace(/:([a-z0-9_]{2,24}):/g, (x, n) => emojiByName(n) ? '' : x).trim();
   return rest === '' || !!(JUMBO && JUMBO.test(rest));
 }
-function mentionEl(who, mm) {
-  const me = who === 'everyone' || who === myUser();
-  const n = el('span', 'mention' + (me ? ' me' : ''), '@' + (mm ? mm.username : 'everyone'));
-  if (mm) { n.classList.add('click'); n.title = mm.display_name; n.onclick = e => { e.stopPropagation(); A().showCard(mm); }; }
+function mentionEl(who, mm, rl) {
+  const me = who === 'everyone' || who === myUser() || (!!rl && !!uid && hasRole(uid, rl.id));
+  const n = el('span', 'mention' + (me ? ' me' : '') + (rl ? ' rolem' : ''), '@' + (mm ? mm.username : rl ? rl.name : 'everyone'));
+  if (rl) { n.style.setProperty('--c', rl.color); n.title = LL('Cargo: ', 'Role: ') + rl.name; }
+  else if (mm) { n.classList.add('click'); n.title = mm.display_name; n.onclick = e => { e.stopPropagation(); A().showCard(mm); }; }
   else n.title = LL('Avisa todos os membros do canal', 'Notifies everyone in the channel');
   return n;
 }
 function richInto(node, text) {
-  const re = /:([a-z0-9_]{2,24}):|(^|[^\w@\/.])@(everyone|[A-Za-z0-9_]{3,20})(?!\w)/g; let last = 0, m;
+  const re = /:([a-z0-9_]{2,24}):|(^|[^\w@\/.])@(everyone|[A-Za-z0-9_]{2,32})(?!\w)/g; let last = 0, m;
   while ((m = re.exec(text))) {
     let start = m.index, piece;
     if (m[1] !== undefined) { const e = emojiByName(m[1]); if (!e) continue; piece = emojiImg(e); }
     else {
       const who = m[3].toLowerCase();
       const mm = who === 'everyone' ? null : mem.find(x => x.username && x.username.toLowerCase() === who);
-      if (who !== 'everyone' && !mm) continue;
-      start = m.index + m[2].length; piece = mentionEl(who, mm);
+      const rl = (who === 'everyone' || mm) ? null : roleBySlug(who);
+      if (who !== 'everyone' && !mm && !rl) continue;
+      start = m.index + m[2].length; piece = mentionEl(who, mm, rl);
     }
     if (start > last) node.append(document.createTextNode(text.slice(last, start)));
     node.append(piece); last = m.index + m[0].length;
@@ -7882,6 +8132,8 @@ function mdInto(root, text) {
     }
     if (!ln.trim()) { endAll(); i++; continue; }
     { const vm = VOZ_RE.exec(ln.trim()); if (vm) { endAll(); root.append(vozNode(vm[1], +vm[2])); i++; continue; } }   // áudio
+    { const fm = FILE_RE.exec(ln.trim()); if (fm) { endAll(); root.append(fileNode(fm[1], +fm[2], fm[3])); i++; continue; } }   // arquivo enviado
+    { const fu = fileLinkOk(ln.trim()); if (fu) { endAll(); root.append(fileLinkNode(fu)); i++; continue; } }   // link de arquivo (MediaFire etc.)
     if (gifUrlOk(ln.trim())) { endAll(); root.append(gifNode(ln.trim())); i++; continue; }   // GIF do Klipy
     let m;
     if ((m = /^(#{1,3})\s+(.+)$/.exec(ln))) {    // títulos
@@ -8229,6 +8481,7 @@ function unsub() {
 }
 
 /* ----- lista de quem está nas calls (presença em tempo real, um canal por servidor) ----- */
+let vSince = 0;   // quando EU entrei na call do servidor (vai na presença, para mostrar há quanto tempo a call está ativa)
 function vpGet(id, who) {
   let e = vpMap.get(id);
   if (!e) {
@@ -8257,7 +8510,7 @@ function vpSync(e) {
   try {
     Object.values(e.ch.presenceState()).forEach(arr => (arr || []).forEach(p => {
       if (!p || typeof p.uid !== 'string' || typeof p.ch !== 'string' || !p.ch || seen.has(p.uid)) return;   // ch vazio = só está olhando o servidor (não está em call)
-      seen.add(p.uid); list.push({ uid: p.uid, u: typeof p.u === 'string' ? p.u.slice(0, 20) : '', ch: p.ch, ts: +p.ts || 0 });
+      seen.add(p.uid); list.push({ uid: p.uid, u: typeof p.u === 'string' ? p.u.slice(0, 20) : '', ch: p.ch, ts: +p.ts || 0, since: +p.since || +p.ts || 0 });
     }));
   } catch (x) {}
   list.sort((x, y) => (x.ts - y.ts) || (x.uid < y.uid ? -1 : x.uid > y.uid ? 1 : 0));   // ordem fixa: quem entrou primeiro fica em cima (antes variava a cada atualização)
@@ -8269,7 +8522,7 @@ function vpTrack(e) {   // quem está numa call anuncia o canal; quem só vê o 
   const want = e.refs.has('call') && voiceCh && vsrv === e.id ? voiceCh : (e.refs.has('view') ? '' : null);
   if (want === e.tracked) return;
   e.tracked = want; e.trackedAt = Date.now();
-  try { if (want !== null) e.ch.track({ uid, u: myUser() || '', ch: want, ts: Date.now() }); else e.ch.untrack(); } catch (x) {}
+  try { if (want !== null) e.ch.track({ uid, u: myUser() || '', ch: want, ts: Date.now(), since: want ? (vSince || Date.now()) : 0 }); else e.ch.untrack(); } catch (x) {}
 }
 function vpCheck() {
   const inCall = !!voiceCh && !!vsrv && !!uid;
@@ -8302,9 +8555,12 @@ function withRoster(r, c) {
   if (!list.length) return r;
   const f = document.createDocumentFragment(), box = el('div', 'vroster');
   list.forEach(x => box.append(vrow(x)));
+  { const t0 = Math.min(...list.map(x => x.since || Date.now())), clk = el('div', 'vclock mut'); clk.dataset.t0 = String(t0); clk.textContent = '⏱ ' + LL('ativa há ', 'active for ') + fmtDur(Date.now() - t0); clk.title = LL('Há quanto tempo a call está ativa', 'How long the call has been active'); box.append(clk); }
   f.append(r, box);
   return f;
 }
+
+setInterval(() => { const now = Date.now(); document.querySelectorAll('.vclock').forEach(n => { const t0 = +n.dataset.t0; if (t0) n.textContent = '⏱ ' + LL('ativa há ', 'active for ') + fmtDur(now - t0); }); }, 1000);
 
 /* ----- desconectar da call pelo perfil (funciona mesmo de fora da call) ----- */
 async function voiceDisconnect(m, minutes) {
@@ -8366,7 +8622,7 @@ async function joinVoice(c) {
   if (error || !data) return err(error || 'sem acesso');
   window.__roomLimit = data.user_limit > 0 ? Math.min(12, data.user_limit) : 0;   // limite de pessoas do canal (0 = ilimitado)
   window.__roomSpeak = canWriteChan(c);                                             // quem não pode falar só assiste
-  voiceCh = c.id; voiceJoin = true; renderChans();
+  vSince = Date.now(); voiceCh = c.id; voiceJoin = true; renderChans();
   vsrv = cur.id; vmem = mem; loadVoiceMem(); vpCheck();
   clearInterval(vmemT);
   vmemT = setInterval(() => { if (!voiceCh) { clearInterval(vmemT); vsrv = null; vmem = []; return; } loadVoiceMem(); }, 30000);
@@ -8642,6 +8898,7 @@ function dlgSettings() {
     if (window.NS) { const h2 = w.querySelector('h2'); if (h2) NS.style(h2, nsOf(s), ''); }
     const reopen = async () => { close(); await loadMembers(); dlgSettings(); };
     const canEdit = can('manage_server');
+    { const me0 = mem.find(x => x.user_id === uid); if (me0) { const nb = mk('✏️ ' + LL('Meu apelido neste servidor', 'My nickname in this server'), () => { close(); dlgNickname(me0); }, 'sec'); nb.style.margin = '6px 0'; w.append(nb); } }
     let paintB = () => {};
     if (canEdit || s.banner_path) {
       const bn = el('div', 'sv-bpreview');
@@ -8843,19 +9100,45 @@ function memberRoleSelect(m, done) {
 function rolePicker(m, host) {
   host.textContent = '';
   if (!roles.length) { host.append(el('p', 'mut', t('noRolesHere'))); return; }
+  const boxes = new Map(); let chain = Promise.resolve();
+  /* Antes, marcar um segundo cargo enquanto o primeiro ainda salvava fazia um sobrescrever o outro (só 1 por vez).
+     Agora cada clique tira uma "foto" de tudo que está marcado e os envios entram numa fila: dá para marcar vários seguidos. */
+  const run = () => {
+    const snap = new Map(); boxes.forEach((c, id) => snap.set(id, c.checked));
+    chain = chain.then(async () => {
+      const set = new Set(mroles.get(m.user_id) || []);
+      snap.forEach((on, id) => { if (on) set.add(id); else set.delete(id); });
+      const { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
+      if (error) { boxes.forEach((c, id) => { c.checked = hasRole(m.user_id, id); }); return err(error); }
+      mroles.set(m.user_id, set); renderMembers(); repaintNames();
+    }).catch(() => {});
+  };
   roles.forEach(r => {
     const l = el('label', 'chk'), c = el('input'); c.type = 'checkbox'; c.checked = hasRole(m.user_id, r.id);
     const dot = el('span', 'rdot'); dot.style.setProperty('--c', r.color);
     l.append(c, dot, el('span', '', r.name));
-    c.onchange = async () => {
-      c.disabled = true;
-      const set = new Set(mroles.get(m.user_id) || []); if (c.checked) set.add(r.id); else set.delete(r.id);
-      const { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
-      c.disabled = false;
-      if (error) { c.checked = !c.checked; return err(error); }
-      mroles.set(m.user_id, set); renderMembers(); repaintNames();
-    };
+    c.onchange = run; boxes.set(r.id, c);
     host.append(l);
+  });
+}
+const canNick = m => !!m && !!uid && (m.user_id === uid || myRole === 'owner' || (myRole === 'admin' && m.role === 'member'));
+function dlgNickname(m) {
+  const self = m.user_id === uid, real = m.real_name || m.display_name || '';
+  modal(LL('Apelido neste servidor', 'Nickname in this server'), (w, close) => {
+    w.append(el('p', 'mut', self
+      ? LL('Muda só como você aparece neste servidor (mensagens, lista de membros e menções). Seu nome de perfil continua igual nos outros lugares.', 'Only changes how you appear in this server (messages, member list, mentions). Your profile name stays the same elsewhere.')
+      : LL('Muda só como ' + real + ' aparece neste servidor.', 'Only changes how ' + real + ' appears in this server.')));
+    const inp = el('input'); inp.type = 'text'; inp.maxLength = 32; inp.value = nickMap.get(m.user_id) || ''; inp.placeholder = real;
+    inp.setAttribute('aria-label', LL('Apelido', 'Nickname'));
+    const save = async v => {
+      const { error } = await sb().rpc('ns_set_nickname', { p_server: cur.id, p_user: m.user_id, p_nick: v });
+      if (error) return err(missingFn(error) || /ns_set_nickname|nickname|ns_list_nicknames/i.test(String(error.message || '')) ? LL('Falta rodar a migração SQL v41 no Supabase (arquivo migracao_v41_arquivos_apelidos.sql).', 'The v41 SQL migration still needs to be run in Supabase (migracao_v41_arquivos_apelidos.sql).') : error);
+      close(); await loadMembers();
+    };
+    const ok = mk(LL('Salvar', 'Save'), () => save(inp.value.trim()), ''), rm = mk(LL('Remover apelido', 'Remove nickname'), () => save(''), 'sec');
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } };
+    const acts = el('div', 'acts'); acts.style.marginTop = '10px'; acts.append(ok, rm);
+    w.append(inp, acts); setTimeout(() => inp.focus(), 50);
   });
 }
 function dlgMemberRoles(m) {
@@ -10598,6 +10881,7 @@ function cardExtras(p, box) {
   const m = cur && mem.find(x => (p.user_id && x.user_id === p.user_id) || (p.username && x.username === p.username));
   if (!m) return;
   { const ps = el('span', 'pstat'); ps.dataset.u = m.user_id; const k = stOf(m.user_id) || 'off'; ps.dataset.st = k; ps.textContent = presInfo(k)[0]; const bio0 = box.querySelector('.pc-bio'); if (bio0) box.insertBefore(ps, bio0); else box.append(ps); }
+  if (canNick(m)) { const nb = mk('✏️ ' + LL('Apelido neste servidor', 'Nickname in this server'), () => { $('dlgCard').close(); dlgNickname(m); }, 'sec'); nb.style.marginTop = '8px'; box.append(nb); }
   const lab = k => k === 'owner' ? t('owner') : k === 'admin' ? t('admin') : t('member');
   /* uma única seção "Cargos": cargo base (Dono/Admin/Membro) + cargos personalizados */
   const rs = roles.filter(r => hasRole(m.user_id, r.id));
@@ -10906,6 +11190,31 @@ return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voice
   /* barras de rolagem invisíveis (a rolagem continua funcionando) */
   html, body, * { scrollbar-width: none !important; -ms-overflow-style: none !important; }
   *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+</style>
+<style>
+  /* ---------- cursor personalizado ---------- */
+  html:not(.nocur), html:not(.nocur) body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M4 2.5v19.5l5-4.6 3.4 8 3.6-1.5-3.4-7.8 6.8-.3z' fill='%236c7cff' stroke='white' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 4 3, auto; }
+  html:not(.nocur) a, html:not(.nocur) button:not(:disabled), html:not(.nocur) select, html:not(.nocur) summary, html:not(.nocur) label, html:not(.nocur) [role="button"], html:not(.nocur) .click,
+  html:not(.nocur) input[type="checkbox"], html:not(.nocur) input[type="radio"], html:not(.nocur) input[type="range"], html:not(.nocur) input[type="file"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M4 2.5v19.5l5-4.6 3.4 8 3.6-1.5-3.4-7.8 6.8-.3z' fill='%2343d9a3' stroke='white' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 4 3, pointer; }
+  /* ---------- tempo da call ---------- */
+  .roomtimer { font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ptime { font-size: .72rem; opacity: .75; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .vclock { font-size: .72rem; padding: 2px 8px 4px 34px; font-variant-numeric: tabular-nums; }
+  /* ---------- cargo marcado ---------- */
+  .mention.rolem { background: color-mix(in srgb, var(--c, #6c7cff) 26%, transparent); color: var(--c, #b7c0ff); }
+  .mention.rolem.me { box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .75); }
+  /* ---------- arquivos no chat ---------- */
+  .fwrap { display: grid; gap: 6px; margin: 4px 0; max-width: min(360px, 100%); }
+  .fimg img { display: block; max-width: 100%; max-height: 260px; border-radius: 12px; border: 1px solid var(--line); }
+  .fmsg { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); margin: 4px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+  .fwrap .fmsg { margin: 0; }
+  .fmsg .fic { font-size: 1.5rem; line-height: 1; }
+  .fmsg .ftx { display: grid; min-width: 0; flex: 1 1 auto; line-height: 1.3; }
+  .fmsg .ftx b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fmsg .fdl { flex: 0 0 auto; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--acc); color: #fff; text-decoration: none; }
+  .fprog { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 8px 0; }
+  .fprog i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s; }
+  .vfile { font-size: 1rem; }
 </style>
 <style>
   /* =====================  SALA: chat redimensionável (tela pequena / chat grande, como no Discord)  ===================== */
