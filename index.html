@@ -6807,7 +6807,20 @@ let everyonePolicy = 'admins';
 const unreadMent = new Map();
 /* cargo marcável: @nome_do_cargo (sem acento, espaços viram _) */
 const roleSlug = r => String(r && r.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32).toLowerCase();
-const roleBySlug = w => { w = String(w || '').toLowerCase(); return w.length >= 2 ? (roles.find(r => roleSlug(r) === w) || null) : null; };
+/* cargos marcáveis = cargos padrão (Dono e Admin, com o nome que o servidor deu) + cargos personalizados (Mod, VIP...) */
+const allRoles = () => {
+  const out = [];
+  ['owner', 'admin'].forEach(k => { if (cur && !baseHidden(k)) out.push({ id: '@' + k, base: k, name: baseName(k), color: baseColor(k) }); });
+  return out.concat(roles);
+};
+const holdsRole = (u, r) => !!r && (r.base ? ((memOf(u) || {}).role === r.base) : hasRole(u, r.id));
+const roleBySlug = w => {
+  w = String(w || '').toLowerCase(); if (w.length < 2) return null;
+  const all = allRoles(), hit = all.find(r => roleSlug(r) === w);
+  if (hit) return hit;
+  const al = { dono: 'owner', owner: 'owner', admin: 'admin', administrador: 'admin', admins: 'admin' }[w];   // apelidos fixos, mesmo que o servidor tenha renomeado o cargo
+  return al ? (all.find(r => r.base === al) || null) : null;
+};
 const EVERY_RE = /(^|[^\w@\/.])@everyone(?!\w)/i;
 const canEveryone = () => everyonePolicy === 'all' || (everyonePolicy === 'owner' ? myRole === 'owner' : isAdm());
 const everyoneMsg = () => everyonePolicy === 'owner' ? LL('Só o dono do servidor pode usar @everyone aqui.', 'Only the server owner can use @everyone here.') : LL('Só administradores podem usar @everyone aqui.', 'Only admins can use @everyone here.');
@@ -6821,7 +6834,7 @@ function mentionsMe(text) {
   const re = /(^|[^\w@\/.])@([A-Za-z0-9_]{2,32})(?!\w)/g, me = myUser(), str = String(text || ''); let m;
   while ((m = re.exec(str))) {
     const w = m[2].toLowerCase(); if (w === 'everyone' || (me && w === me)) return true;
-    const rl = roleBySlug(w); if (rl && uid && hasRole(uid, rl.id)) return true;     // marcaram um cargo que eu tenho
+    const rl = roleBySlug(w); if (rl && uid && holdsRole(uid, rl)) return true;     // marcaram um cargo que eu tenho
   }
   return false;
 }
@@ -6879,7 +6892,7 @@ function noteMention(r, open) {
     if (canEveryone() && 'everyone'.startsWith(q)) items.push({ k: 'everyone' });
     const pre = x => x.username.toLowerCase().startsWith(q) ? 1 : 0;
     mem.filter(x => x.username && (pre(x) || String(x.display_name || '').toLowerCase().includes(q))).sort((a, b) => pre(b) - pre(a)).slice(0, 8).forEach(x => items.push({ k: 'u', m: x }));
-    roles.filter(r => { const sl = roleSlug(r); return sl.length >= 2 && (sl.startsWith(q) || String(r.name).toLowerCase().includes(q)); }).slice(0, 4).forEach(r => items.push({ k: 'role', r }));
+    allRoles().filter(r => { const sl = roleSlug(r); return sl.length >= 2 && (sl.startsWith(q) || String(r.name).toLowerCase().includes(q) || (r.base && (r.base === 'owner' ? 'dono' : 'administrador').startsWith(q) && q.length >= 1)); }).slice(0, 5).forEach(r => items.push({ k: 'role', r }));
     if (!items.length) return mentClose();
     ment = { start, items, idx: ment && ment.start === start ? Math.min(ment.idx, items.length - 1) : 0 };
     mentRender();
@@ -8097,7 +8110,7 @@ function isJumbo(s) {
   return rest === '' || !!(JUMBO && JUMBO.test(rest));
 }
 function mentionEl(who, mm, rl) {
-  const me = who === 'everyone' || who === myUser() || (!!rl && !!uid && hasRole(uid, rl.id));
+  const me = who === 'everyone' || who === myUser() || (!!rl && !!uid && holdsRole(uid, rl));
   const n = el('span', 'mention' + (me ? ' me' : '') + (rl ? ' rolem' : ''), '@' + (mm ? mm.username : rl ? rl.name : 'everyone'));
   if (rl) { n.style.setProperty('--c', rl.color); n.title = LL('Cargo: ', 'Role: ') + rl.name; }
   else if (mm) { n.classList.add('click'); n.title = mm.display_name; n.onclick = e => { e.stopPropagation(); A().showCard(mm); }; }
