@@ -8236,7 +8236,7 @@ function richInto(node, text) {
 }
 /* ----- markdown seguro (só cria nós DOM; nada de innerHTML) ----- */
 function mdInline(node, text) {
-  const re = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|(\*[^*\s][^*\n]*?\*)|(\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g;
+  const re = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(~~[^~\n]+?~~)|(\*[^*\s][^*\n]*?\*)|(__[^_\n]+?__)|(\|\|[^|\n]+?\|\|)|(\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) richInto(node, text.slice(last, m.index));
@@ -8245,6 +8245,8 @@ function mdInline(node, text) {
     else if (m[2]) { const b = el('strong'); mdInline(b, t.slice(2, -2)); node.append(b); }
     else if (m[3]) { const d = el('s'); mdInline(d, t.slice(2, -2)); node.append(d); }
     else if (m[4]) { const i = el('em'); mdInline(i, t.slice(1, -1)); node.append(i); }
+    else if (m[5]) { const u = el('u'); mdInline(u, t.slice(2, -2)); node.append(u); }
+    else if (m[6]) { const sp = el('span', 'mspoil'); mdInline(sp, t.slice(2, -2)); sp.title = 'Spoiler'; sp.onclick = e => { if (!sp.classList.contains('on')) { e.preventDefault(); e.stopPropagation(); sp.classList.add('on'); } }; node.append(sp); }
     else { const a = el('a', '', t); a.href = t; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; node.append(a); }
     last = m.index + t.length;
   }
@@ -11924,6 +11926,137 @@ window.NSCursor = (() => {
   const sched = () => { if (!q) q = requestAnimationFrame(sync); };
   new MutationObserver(sched).observe(document.body, { childList: true, subtree: true });
   sched();
+})();
+</script>
+
+<script>
+/* ===== menu flutuante de formatação nos chats (como no Discord): selecione o texto e escolha ===== */
+(() => {
+  const css = document.createElement('style');
+  css.textContent = `
+    .fmtbar { position: fixed; z-index: 2147483000; display: flex; gap: 2px; align-items: center; padding: 4px; border-radius: 12px; max-width: calc(100vw - 12px); overflow-x: auto; scrollbar-width: none;
+      background: #141b34; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 10px 30px rgba(0,0,0,.5); -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+    .fmtbar::-webkit-scrollbar { display: none; }
+    .fmtbar[hidden] { display: none; }
+    .fmtbar button { all: unset; box-sizing: border-box; flex: 0 0 auto; min-width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; cursor: pointer; color: #f7f9ff; font: 700 15px/1 'DM Sans', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    .fmtbar button:hover, .fmtbar button:active { background: rgba(255,255,255,.12); }
+    .fmtbar button.sep { min-width: 1px; width: 1px; height: 20px; margin: 0 3px; background: rgba(255,255,255,.14); border-radius: 0; pointer-events: none; }
+    @media (pointer: coarse) { .fmtbar button { min-width: 44px; height: 44px; font-size: 17px; } }
+    .mtx .mspoil { background: #2b3358; color: transparent; border-radius: 5px; padding: 0 3px; cursor: pointer; transition: background .15s; }
+    .mtx .mspoil * { color: transparent !important; }
+    .mtx .mspoil.on { background: rgba(255,255,255,.1); color: inherit; cursor: text; }
+    .mtx .mspoil.on * { color: inherit !important; }
+    .mtx u { text-decoration: underline; }
+  `;
+  document.head.append(css);
+
+  const en = () => String(document.documentElement.lang || '').toLowerCase().startsWith('en');
+  const bar = document.createElement('div'); bar.className = 'fmtbar'; bar.hidden = true; bar.setAttribute('role', 'toolbar');
+  const BTN = [
+    ['b', '<b>B</b>', 'Negrito (Ctrl+B)', 'Bold (Ctrl+B)', '**'],
+    ['i', '<i style="font-family:serif">I</i>', 'Itálico (Ctrl+I)', 'Italic (Ctrl+I)', '*'],
+    ['u', '<span style="text-decoration:underline">U</span>', 'Sublinhado (Ctrl+U)', 'Underline (Ctrl+U)', '__'],
+    ['s', '<span style="text-decoration:line-through">S</span>', 'Tachado', 'Strikethrough', '~~'],
+    ['sep'],
+    ['q', '❝', 'Citação', 'Quote', '>'],
+    ['c', '&lt;/&gt;', 'Código', 'Code', '`'],
+    ['sp', '👁', 'Spoiler', 'Spoiler', '||']
+  ];
+  BTN.forEach(([k, ic, pt, eng, mk]) => {
+    const b = document.createElement('button'); b.type = 'button';
+    if (k === 'sep') { b.className = 'sep'; b.tabIndex = -1; bar.append(b); return; }
+    b.innerHTML = ic; b.dataset.k = k; b.dataset.mk = mk; b.title = b.ariaLabel = en() ? eng : pt;
+    bar.append(b);
+  });
+  document.body.append(bar);
+
+  let cur = null;
+  const ok = ta => ta && ta.tagName === 'TEXTAREA' && !ta.disabled && !ta.readOnly && ta.matches('#svInput, form.dm-form textarea, textarea.medit');
+  const fire = ta => ta.dispatchEvent(new Event('input', { bubbles: true }));
+
+  function wrap(ta, mk) {
+    let a = ta.selectionStart, b = ta.selectionEnd; const v = ta.value, L = mk.length;
+    if (a === b) return;
+    const runB = ch => { let n = 0; for (let i = a - 1; i >= 0 && v[i] === ch; i--) n++; return n; };
+    const runA = ch => { let n = 0; for (let i = b; i < v.length && v[i] === ch; i++) n++; return n; };
+    const ch = mk[0];
+    const outer = (mk === '*') ? (runB('*') % 2 === 1 && runA('*') % 2 === 1) : (mk === '**') ? (runB('*') >= 2 && runA('*') >= 2)
+      : (v.slice(a - L, a) === mk && v.slice(b, b + L) === mk);
+    if (outer) { ta.setRangeText(v.slice(a, b), a - L, b + L, 'preserve'); ta.setSelectionRange(a - L, b - L); }
+    else if (b - a >= 2 * L && v.startsWith(mk, a) && v.slice(b - L, b) === mk) { ta.setRangeText(v.slice(a + L, b - L), a, b, 'preserve'); ta.setSelectionRange(a, b - 2 * L); }
+    else {
+      if (ta.maxLength > 0 && v.length + 2 * L > ta.maxLength) { try { toast(en() ? 'Message limit reached.' : 'Limite da mensagem atingido.'); } catch (e) {} return; }
+      ta.setRangeText(mk + v.slice(a, b) + mk, a, b, 'preserve'); ta.setSelectionRange(a + L, b + L);
+    }
+    fire(ta);
+  }
+  function quote(ta) {
+    const v = ta.value; let a = ta.selectionStart, b = ta.selectionEnd;
+    const ls = v.lastIndexOf('\n', a - 1) + 1; let le = v.indexOf('\n', b); if (le < 0) le = v.length;
+    const lines = v.slice(ls, le).split('\n'), all = lines.every(l => l.startsWith('> '));
+    const out = lines.map(l => all ? l.slice(2) : '> ' + l).join('\n');
+    if (!all && ta.maxLength > 0 && v.length - (le - ls) + out.length > ta.maxLength) { try { toast(en() ? 'Message limit reached.' : 'Limite da mensagem atingido.'); } catch (e) {} return; }
+    ta.setRangeText(out, ls, le, 'preserve'); ta.setSelectionRange(ls, ls + out.length); fire(ta);
+  }
+  function apply(ta, k, mk) {
+    if (k === 'q') quote(ta); else wrap(ta, mk);
+    try { ta.focus({ preventScroll: true }); } catch (e) { ta.focus(); }
+    place(ta);
+  }
+
+  function caretXY(ta, pos) {   // posição (x,y) de um índice do texto dentro do textarea, usando uma cópia invisível
+    const d = document.createElement('div'), cs = getComputedStyle(ta);
+    ['boxSizing', 'width', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textTransform', 'wordSpacing', 'textIndent', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'tabSize'].forEach(k => { d.style[k] = cs[k]; });
+    d.style.position = 'absolute'; d.style.visibility = 'hidden'; d.style.whiteSpace = 'pre-wrap'; d.style.wordWrap = 'break-word'; d.style.overflow = 'hidden'; d.style.top = '0'; d.style.left = '-9999px';
+    d.textContent = ta.value.slice(0, pos); const sp = document.createElement('span'); sp.textContent = ta.value.slice(pos) || '.'; d.append(sp); document.body.append(d);
+    const r = { x: sp.offsetLeft, y: sp.offsetTop, h: parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3 }; d.remove(); return r;
+  }
+  function place(ta) {
+    if (!ok(ta) || ta.selectionStart === ta.selectionEnd || document.activeElement !== ta) return hide();
+    cur = ta; bar.hidden = false;
+    const tr = ta.getBoundingClientRect(), bw = bar.offsetWidth, bh = bar.offsetHeight, vw = (window.visualViewport ? visualViewport.width : innerWidth);
+    let x, y;
+    if (matchMedia('(pointer: coarse)').matches) {   // celular: o menu nativo de copiar/colar fica em cima do texto, então o nosso fica colado no topo do campo
+      x = tr.left; y = tr.top - bh - 8;
+    } else {
+      const p1 = caretXY(ta, ta.selectionStart), p2 = caretXY(ta, ta.selectionEnd);
+      const sameLine = Math.abs(p1.y - p2.y) < 2;
+      x = tr.left + (sameLine ? (p1.x + p2.x) / 2 : p1.x) - ta.scrollLeft - bw / 2;
+      y = tr.top + p1.y - ta.scrollTop - bh - 8;
+    }
+    if (y < 6) y = Math.max(6, tr.bottom + 8);
+    x = Math.max(6, Math.min(x, vw - bw - 6));
+    bar.style.left = x + 'px'; bar.style.top = y + 'px';
+  }
+  function hide() { bar.hidden = true; cur = null; }
+
+  let tm = 0;
+  const upd = () => { clearTimeout(tm); tm = setTimeout(() => { const a = document.activeElement; if (ok(a)) place(a); else hide(); }, 30); };
+  ['select', 'mouseup', 'keyup', 'touchend', 'pointerup', 'input'].forEach(ev => document.addEventListener(ev, upd, true));
+  document.addEventListener('selectionchange', upd);
+  document.addEventListener('scroll', () => { if (cur) place(cur); }, true);
+  window.addEventListener('resize', () => { if (cur) place(cur); });
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (cur) place(cur); });
+  document.addEventListener('focusout', e => { if (ok(e.target)) setTimeout(() => { if (!bar.contains(document.activeElement) && document.activeElement !== e.target) hide(); }, 120); });
+  document.addEventListener('mousedown', e => { if (!bar.hidden && !bar.contains(e.target) && !ok(e.target)) hide(); }, true);
+
+  // não deixa o clique no menu tirar a seleção/foco do campo
+  ['mousedown', 'pointerdown', 'touchstart'].forEach(ev => bar.addEventListener(ev, e => { if (e.cancelable) e.preventDefault(); }, { passive: false }));
+  bar.addEventListener('click', e => {
+    const b = e.target.closest('button[data-k]'); if (!b || !cur) return;
+    e.preventDefault(); apply(cur, b.dataset.k, b.dataset.mk);
+  });
+
+  // atalhos: Ctrl/Cmd + B, I, U (e Ctrl+Shift+X tachado)
+  document.addEventListener('keydown', e => {
+    const ta = e.target; if (!ok(ta) || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase(); let mk = null;
+    if (k === 'b' && !e.shiftKey) mk = '**'; else if (k === 'i' && !e.shiftKey) mk = '*'; else if (k === 'u' && !e.shiftKey) mk = '__'; else if (k === 'x' && e.shiftKey) mk = '~~';
+    if (!mk) return;
+    e.preventDefault();
+    if (ta.selectionStart === ta.selectionEnd) return;
+    wrap(ta, mk); place(ta);
+  }, true);
 })();
 </script>
 </body>
