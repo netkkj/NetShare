@@ -733,7 +733,7 @@ const I18N = {
   turnInvalid:'Preencha servidor, usuário e senha.', turnActive:'Você está usando o seu próprio TURN.',
   roomLbl:'Sala:', copyLink:'Copiar link da sala', linkCopied:'Link copiado!', copyPrompt:'Copie o link da sala:',
   participants:'Participantes', emptyNone:'Ninguém está compartilhando ainda', emptyHidden:'Todas as telas estão ocultas',
-  btnScreen:'Compartilhar tela', btnScreenRe:'Reiniciar tela', btnScreenNA:'Tela indisponível neste aparelho',
+  btnScreen:'Compartilhar tela', btnScreenRe:'Trocar tela', btnScreenNA:'Tela indisponível neste aparelho',
   btnCam:'Ligar câmera', btnCamRe:'Reiniciar câmera', lblCam:'Câmera:', camFront:'Frontal', camBack:'Traseira',
   btnStop:'Parar', lblFps:'Fluidez:', lblRes:'Resolução:', res720:'720p (leve)', res1080:'1080p (Full HD)', res1440:'1440p (2K)', res2160:'2160p (4K)',
   btnLeave:'Sair da sala', lblVol:'Volume:', volMute:'Silenciar / ativar o som de tudo', volTile:'Volume desta transmissão',
@@ -775,6 +775,7 @@ const I18N = {
   retryImg:'Reconectando a imagem...',
   noFramesNet:'A imagem não chegou: a rede está bloqueando a conexão direta. Tente em outra rede (Wi-Fi) ou peça para a pessoa reiniciar a tela.',
   noFramesDec:'A imagem chegou mas este navegador não consegue exibir. Peça para a pessoa reiniciar a tela ou reduzir a resolução.',
+  switchKept:'Troca cancelada: você continua compartilhando a tela atual.',
   shareDenied:'O navegador não deixou compartilhar (cancelado ou bloqueado). Clique em \"Compartilhar tela\" de novo e escolha o que mostrar. No Mac, libere o navegador em Ajustes > Privacidade > Gravação de Tela.'
 },
 'en': {
@@ -801,7 +802,7 @@ const I18N = {
   turnInvalid:'Fill in server, username and password.', turnActive:'You are using your own TURN.',
   roomLbl:'Room:', copyLink:'Copy room link', linkCopied:'Link copied!', copyPrompt:'Copy the room link:',
   participants:'Participants', emptyNone:'Nobody is sharing yet', emptyHidden:'All screens are hidden',
-  btnScreen:'Share screen', btnScreenRe:'Restart screen', btnScreenNA:'Screen sharing unavailable on this device',
+  btnScreen:'Share screen', btnScreenRe:'Change screen', btnScreenNA:'Screen sharing unavailable on this device',
   btnCam:'Turn on camera', btnCamRe:'Restart camera', lblCam:'Camera:', camFront:'Front', camBack:'Rear',
   btnStop:'Stop', lblFps:'Smoothness:', lblRes:'Resolution:', res720:'720p (light)', res1080:'1080p (Full HD)', res1440:'1440p (2K)', res2160:'2160p (4K)',
   btnLeave:'Leave room', lblVol:'Volume:', volMute:'Mute / unmute everything', volTile:'Volume of this stream',
@@ -843,6 +844,7 @@ const I18N = {
   retryImg:'Reconnecting the picture...',
   noFramesNet:'The picture did not arrive: the network is blocking the direct connection. Try another network (Wi-Fi) or ask them to restart sharing.',
   noFramesDec:'The picture arrived but this browser cannot display it. Ask them to restart sharing or lower the resolution.',
+  switchKept:'Switch cancelled: you are still sharing your current screen.',
   shareDenied:'The browser did not allow sharing (cancelled or blocked). Click \"Share screen\" again and pick what to show. On Mac, allow the browser in Settings > Privacy > Screen Recording.'
 },
 'pt-PT': {
@@ -856,7 +858,7 @@ const I18N = {
   libFail:'Não foi possível carregar a biblioteca de ligação. Verifique a sua internet ou os bloqueadores de anúncios e tente novamente.',
   roomLbl:'Sala:', copyLink:'Copiar ligação da sala', linkCopied:'Ligação copiada!', copyPrompt:'Copie a ligação da sala:',
   participants:'Participantes', emptyNone:'Ninguém está a partilhar ainda', emptyHidden:'Todos os ecrãs estão ocultos',
-  btnScreen:'Partilhar ecrã', btnScreenRe:'Reiniciar ecrã', btnScreenNA:'Ecrã indisponível neste dispositivo',
+  btnScreen:'Partilhar ecrã', btnScreenRe:'Trocar ecrã', btnScreenNA:'Ecrã indisponível neste dispositivo',
   btnCam:'Ligar câmara', btnCamRe:'Reiniciar câmara', lblCam:'Câmara:', camFront:'Frontal', camBack:'Traseira',
   btnStop:'Parar', lblFps:'Fluidez:', lblRes:'Resolução:', res720:'720p (leve)', res1080:'1080p (Full HD)', res1440:'1440p (2K)', res2160:'2160p (4K)',
   btnLeave:'Sair da sala', lblVol:'Volume:', volMute:'Silenciar / ativar o som de tudo', volTile:'Volume desta transmissão',
@@ -898,6 +900,7 @@ const I18N = {
   retryImg:'A religar a imagem...',
   noFramesNet:'A imagem não chegou: a rede está a bloquear a ligação direta. Tente noutra rede (Wi-Fi) ou peça para reiniciarem o ecrã.',
   noFramesDec:'A imagem chegou mas este navegador não a consegue mostrar. Peça para reiniciarem a partilha ou reduzirem a resolução.',
+  switchKept:'Troca cancelada: continua a partilhar o ecrã atual.',
   shareDenied:'O navegador não permitiu partilhar (cancelado ou bloqueado). Clique em \"Partilhar ecrã\" outra vez e escolha o que mostrar. No Mac, autorize o navegador em Definições > Privacidade > Gravação de Ecrã.'
 }
 };
@@ -2476,6 +2479,10 @@ async function share(kind, auto) {
   if (!roomCanSpeak) return;
   if (kind === 'screen' && !canShareScreen) { msgK('cantScreen'); return; }
   if (kind === 'cam' && !canUseCamera) { msgK('cantCam'); return; }
+  if (!auto && kind === 'screen' && myStream) {   // já compartilhando tela: troca a tela sem parar a transmissão
+    if (myKind === 'screen') return switchScreen(false);
+    if (xKind === 'screen') return switchScreen(true);
+  }
   if (!auto && myStream && myKind !== kind) return shareExtra(kind);   // tela + câmera ao mesmo tempo
   if (myStream) stopShare(true);
   if (!auto) { camLevel = 0; camCodecSafe = false; }
@@ -2520,6 +2527,61 @@ async function share(kind, auto) {
   broadcast({ t: 'sharing', on: true, kind }); try { NSFx.play('share'); } catch (e) {}
   updateLocalNote();
   updateButtons(); render();
+}
+
+/* trocar a tela que já está sendo compartilhada SEM parar: pede a nova captura primeiro e só então troca as faixas
+   (replaceTrack nas chamadas abertas, quem assiste não cai). Se a pessoa cancelar, continua na tela atual. */
+let switching = false;
+async function switchScreen(extra) {
+  if (switching) return;
+  const cur = extra ? xStream : myStream;
+  if (!cur || (extra ? xKind : myKind) !== 'screen') return;
+  switching = true;
+  try {
+    const q = qualitySettings(), frameRate = { ideal: q.fps, max: q.fps };
+    let stream;
+    try {
+      let opt = null;
+      if (!window.netshareDesktop) { opt = await askShareOpts(); if (!opt) return; }   // cancelou: segue compartilhando a atual
+      stream = await getScreenStream(q, frameRate, opt);
+    } catch (e) {
+      if (e && ['NotAllowedError', 'AbortError', 'SecurityError'].includes(e.name)) { msgK('switchKept'); setTimeout(() => { if (msgKey() === 'switchKept') msg(''); }, 5000); }
+      else msgK('startFail', { e: (e && e.message) || String(e) });
+      return;
+    }
+    // a captura que estava ativa parou/mudou enquanto a pessoa escolhia
+    if ((extra ? xStream : myStream) !== cur) { stream.getTracks().forEach(t => t.stop()); return; }
+    const nv = stream.getVideoTracks()[0], na = stream.getAudioTracks()[0] || null;
+    const ov = cur.getVideoTracks()[0], oa = cur.getAudioTracks()[0] || null;
+    if (!nv) { stream.getTracks().forEach(t => t.stop()); return; }
+    const map = extra ? xcalls : calls, recall = [];
+    for (const [id, c] of [...map.entries()]) {
+      const pc = c.peerConnection; if (!pc) continue;
+      const tr = pc.getTransceivers().filter(t => t.sender && t.receiver && t.receiver.track);
+      const vT = tr.find(t => t.receiver.track.kind === 'video'), aT = tr.find(t => t.receiver.track.kind === 'audio');
+      try {
+        if (vT) await vT.sender.replaceTrack(nv); else recall.push(id);
+        if (aT) await aT.sender.replaceTrack(na);        // sem áudio na nova captura: silencia (null)
+        else if (na) recall.push(id);                    // não havia canal de áudio: só refazendo a chamada
+      } catch (e) { recall.push(id); }
+    }
+    // atualiza o stream local (o mesmo objeto que as chamadas e o card usam)
+    [ov, oa].forEach(t => { if (t) { t.onended = null; try { cur.removeTrack(t); } catch (e) {} t.stop(); } });
+    cur.addTrack(nv); if (na) cur.addTrack(na);
+    nv.contentHint = q.fps >= 60 ? 'motion' : 'detail';
+    nv.onended = () => { if ((extra ? xStream : myStream) === cur) { if (extra) stopExtra(); else stopShare(); } };
+    if (!extra) {
+      hasAudio = !!na;
+      if (!hasAudio) { msgK('noSysAudio'); setTimeout(() => { if (msgKey() === 'noSysAudio') msg(''); }, 6000); } else msg('');
+    }
+    [...new Set(recall)].forEach(id => {   // só refaz a chamada de quem não deu para trocar na hora
+      const c = map.get(id); if (c) { map.delete(id); try { c.close(); } catch (e) {} }
+      setTimeout(() => { if ((extra ? xStream : myStream) === cur && verifiedConn(id)) { if (extra) callPeerX(id); else callPeer(id); } }, 400);
+    });
+    if (!extra) { for (const c of calls.values()) kickKeyFrames(c); updateLocalNote(); scheduleQuality(); }
+    else applyQuality();
+    updateButtons(); render();
+  } finally { switching = false; }
 }
 
 function stopShare(keepExtra) {
