@@ -1127,6 +1127,11 @@ let peer = null;
 let myName, baseId, roomKey = null, leaving = false;
 let myId = null, mySlot = -1, joinedAt = 0, probeTimer = 0, searchTimer = 0, heirTimer = 0, statusTimer = 0, kickTimer = 0, ownerWindow = 0;
 let myStream = null, myKind = null;
+/* segundo compartilhamento ao mesmo tempo (tela + câmera): vai por uma 2ª chamada de vídeo por pessoa, com metadata {k:'x'} */
+let xStream = null, xKind = null;
+const xcalls = new Map(), xkinds = new Map();
+const baseOf = id => String(id).split('~')[0];
+const isXTile = id => String(id).endsWith('~x');
 let camCodecSafe = false, camLevel = 0;   // recuperação da câmera: 0 normal, 1 pedido simples, 2 simples + VP8 + 640x480
 const MAX_SLOTS = 12;
 let roomCanSpeak = true;   // canal de voz restrito: quem não tem o cargo só assiste
@@ -1234,7 +1239,7 @@ function destroyTile(t) {
   t.el.remove();
 }
 function resetState() {
-  ignoreUntil.clear(); conns.clear(); spare.clear(); dialing.clear(); calls.clear(); pendingCalls.clear(); people.clear(); rx.clear(); lastResend.clear();
+  ignoreUntil.clear(); conns.clear(); spare.clear(); dialing.clear(); calls.clear(); xcalls.clear(); xkinds.clear(); pendingCalls.clear(); people.clear(); rx.clear(); lastResend.clear();
   tiles.forEach(destroyTile); tiles.clear();
   vcalls.clear(); pendingVoice.clear(); lastVoiceTry.clear(); [...vplay.keys()].forEach(dropVoiceIn);
   own = { id: null, epoch: 0 }; bans.clear(); bansName.clear(); hidden.clear();
@@ -1577,6 +1582,7 @@ async function onHello(c, d) {
   const pv = pendingVoice.get(id);
   if (pv) { pendingVoice.delete(id); answerVoice(pv); }
   if (myStream) callPeer(id);
+  if (xStream) callPeerX(id);
   if (micStream) callVoice(id);
   render();
 }
@@ -1609,6 +1615,7 @@ function drop(id) {
   if (people.has(id) && !leaving) peerFx('leave', id);
   conns.delete(id); people.delete(id); pendingCalls.delete(id); hidden.delete(id); rx.delete(id);
   const c = calls.get(id); if (c) c.close(); calls.delete(id);
+  const xc = xcalls.get(id); if (xc) { try { xc.close(); } catch (e) {} } xcalls.delete(id); removeTile(id + '~x'); xkinds.delete(id + '~x');
   const vc = vcalls.get(id); if (vc) { try { vc.close(); } catch (e) {} } vcalls.delete(id); dropVoiceIn(id); pendingVoice.delete(id);
   removeTile(id);
   if (own.id === id) ownerLeft();
@@ -1881,7 +1888,7 @@ window.NSVoice = {
 /* ---- o que eu escuto ---- */
 const deaf = () => selfDeaf || !!modOf(myKeys()).d;
 function silenced(id) { const p = people.get(id); return !!p && !!modOf(peerKeys(p)).m; }
-const forcedMute = id => deaf() || silenced(id) || userGain(id) === 0;
+const forcedMute = id => { id = baseOf(id); return deaf() || silenced(id) || userGain(id) === 0; };
 function syncAudio() {
   tiles.forEach((t, id) => {
     if (t.local) return;
@@ -2060,11 +2067,21 @@ function voiceBadges(id, you) {
 function onCall(call) {
   if (!isRoomPeer(call.peer)) { try { call.close(); } catch (e) {} return; }
   if (call.metadata && call.metadata.k === 'voice') { onVoiceCall(call); return; }   // voz do microfone: não vira "tela" na grade
+  if (call.metadata && call.metadata.k === 'x') {   // 2º vídeo da mesma pessoa (tela + câmera juntas)
+    if (verifiedConn(call.peer)) answerCallX(call); else { try { call.close(); } catch (e) {} }   // quem envia chama de novo assim que for verificado
+    return;
+  }
   if (verifiedConn(call.peer)) { answerCall(call); return; }
   pendingCalls.set(call.peer, call);
   setTimeout(() => {
     if (pendingCalls.get(call.peer) === call) { pendingCalls.delete(call.peer); try { call.close(); } catch (e) {} }
   }, 25000);
+}
+function answerCallX(call) {
+  const tid = call.peer + '~x', kd = call.metadata && call.metadata.kind === 'screen' ? 'screen' : 'cam';
+  call.answer(undefined, { sdpTransform: tuneSdp });
+  call.on('stream', s => { xkinds.set(tid, kd); showTile(tid, s, call); });
+  call.on('close', () => { const t = tiles.get(tid); if (t && t.call === call) { removeTile(tid); xkinds.delete(tid); } });
 }
 function answerCall(call) {
   call.answer(undefined, { sdpTransform: tuneSdp });
@@ -2324,6 +2341,51 @@ function startCamWatch(stream) {
   }, 3000);
 }
 
+function callPeerX(id) {
+  if (!xStream || !peer || xcalls.has(id) || !verifiedConn(id)) return;
+  const c = peer.call(id, xStream, { sdpTransform: tuneSdp, metadata: { k: 'x', kind: xKind } });
+  if (!c) return;
+  xcalls.set(id, c);
+  c.on('close', () => { if (xcalls.get(id) === c) xcalls.delete(id); });
+}
+function stopExtra() {
+  if (!xStream) return;
+  const s = xStream; xStream = null; xKind = null;
+  s.getTracks().forEach(t => { t.onended = null; t.stop(); });
+  const list = [...xcalls.values()]; xcalls.clear(); list.forEach(c => { try { c.close(); } catch (e) {} });
+  removeTile('me~x');
+  updateButtons(); render();
+}
+async function shareExtra(kind) {   // já existe uma captura (tela OU câmera): esta vira a segunda, enviada junto
+  if (kind === 'screen' && !canShareScreen) { msgK('cantScreen'); return; }
+  if (kind === 'cam' && !canUseCamera) { msgK('cantCam'); return; }
+  if (xStream) stopExtra();
+  const q = qualitySettings(), frameRate = { ideal: q.fps, max: q.fps };
+  let stream;
+  try {
+    if (kind === 'screen') {
+      let opt = null;
+      if (!window.netshareDesktop) { opt = await askShareOpts(); if (!opt) return; }
+      stream = await getScreenStream(q, frameRate, opt);
+    } else {
+      stream = await getCamStream(q, frameRate, 0);   // sem áudio: o som da pessoa já sai pelo microfone
+      fillCamList();
+    }
+  } catch (e) {
+    if (kind === 'screen' && e && ['NotAllowedError', 'AbortError', 'SecurityError'].includes(e.name)) { msgK('shareDenied'); setTimeout(() => { if (msgKey() === 'shareDenied') msg(''); }, 9000); }
+    else msgK('startFail', { e: (e && e.message) || String(e) });
+    return;
+  }
+  if (!myStream) { stream.getTracks().forEach(t => t.stop()); return; }   // a principal parou enquanto a pessoa escolhia
+  xStream = stream; xKind = kind;
+  const vt = stream.getVideoTracks()[0];
+  if (vt) { vt.contentHint = kind === 'screen' ? (q.fps >= 60 ? 'motion' : 'detail') : 'motion'; vt.onended = () => { if (xStream === stream) stopExtra(); }; }
+  showTile('me~x', xStream, null, true, kind);
+  connIds().forEach(id => { if (verifiedConn(id)) callPeerX(id); });
+  try { NSFx.play('share'); } catch (e) {}
+  updateButtons(); render();
+}
+
 function callPeer(id) {
   if (!myStream || !peer || calls.has(id)) return;
   const c = peer.call(id, myStream, { sdpTransform: tuneSdp });
@@ -2358,11 +2420,12 @@ function resendTo(id) {
   lastResend.set(id, now);
   const c = calls.get(id);
   if (c) { calls.delete(id); try { c.close(); } catch (e) {} }
-  setTimeout(() => { if (myStream && verifiedConn(id)) callPeer(id); }, 400);
+  const cx = xcalls.get(id); if (cx) { xcalls.delete(id); try { cx.close(); } catch (e) {} }
+  setTimeout(() => { if (myStream && verifiedConn(id)) { callPeer(id); callPeerX(id); } }, 400);
 }
 
 if (!canShareScreen) $('btnScreen').disabled = true;
-$('facing').onchange = () => { if (myKind === 'cam') share('cam'); };
+$('facing').onchange = () => { if (myKind === 'cam') share('cam'); else if (xKind === 'cam') shareExtra('cam'); };
 
 // Navegadores diferentes rejeitam constraints diferentes (Safari, Firefox, Chrome antigo, Opera, Samsung...).
 // Tenta o pedido completo e vai simplificando; só desiste de vez se a pessoa cancelar/bloquear.
@@ -2413,7 +2476,8 @@ async function share(kind, auto) {
   if (!roomCanSpeak) return;
   if (kind === 'screen' && !canShareScreen) { msgK('cantScreen'); return; }
   if (kind === 'cam' && !canUseCamera) { msgK('cantCam'); return; }
-  if (myStream) stopShare();
+  if (!auto && myStream && myKind !== kind) return shareExtra(kind);   // tela + câmera ao mesmo tempo
+  if (myStream) stopShare(true);
   if (!auto) { camLevel = 0; camCodecSafe = false; }
   const q = qualitySettings();
   const frameRate = { ideal: q.fps, max: q.fps };
@@ -2452,14 +2516,15 @@ async function share(kind, auto) {
   };
   showTile('me', myStream, null, true);
   if (kind === 'cam') startCamWatch(stream);
-  connIds().forEach(id => { if (verifiedConn(id)) callPeer(id); });
+  connIds().forEach(id => { if (verifiedConn(id)) { callPeer(id); callPeerX(id); } });
   broadcast({ t: 'sharing', on: true, kind }); try { NSFx.play('share'); } catch (e) {}
   updateLocalNote();
   updateButtons(); render();
 }
 
-function stopShare() {
+function stopShare(keepExtra) {
   stopCamWatch();
+  if (!keepExtra) stopExtra();
   if (!myStream) return;
   const s = myStream;
   myStream = null; myKind = null; try { NSFx.play('unshare'); } catch (e) {}
@@ -2549,8 +2614,8 @@ function updateButtons() {
   $('btnScreen').disabled = !canShareScreen || !roomCanSpeak;
   $('btnCam').disabled = !roomCanSpeak;
   $('btnScreen').title = $('btnCam').title = roomCanSpeak ? '' : (lang === 'en' ? 'You do not have permission to talk in this channel' : 'Você não tem permissão para falar neste canal');
-  $('btnScreen').textContent = !canShareScreen ? T('btnScreenNA') : myKind === 'screen' ? T('btnScreenRe') : T('btnScreen');
-  $('btnCam').textContent = myKind === 'cam' ? T('btnCamRe') : T('btnCam');
+  $('btnScreen').textContent = !canShareScreen ? T('btnScreenNA') : (myKind === 'screen' || xKind === 'screen') ? T('btnScreenRe') : T('btnScreen');
+  $('btnCam').textContent = (myKind === 'cam' || xKind === 'cam') ? T('btnCamRe') : T('btnCam');
   const mm = modOf(myKeys()), micOn = !!micStream, deafNow = selfDeaf || !!mm.d;
   $('btnMic').disabled = !roomCanSpeak || !canUseCamera || !!mm.m;
   $('btnMic').title = !roomCanSpeak ? T('micNoPerm') : mm.m ? T('mutedByMod') : '';
@@ -2597,7 +2662,7 @@ function setLevel(el, v) {   // v pode passar de 1: o excedente vem de um GainNo
   } catch (e) { el.volume = 1; }
 }
 function applyVolume(t) {
-  try { setLevel(t.video, mvol() * (t.vol == null ? 1 : t.vol) * userGain(t.id) * outGain()); } catch (e) {}
+  try { setLevel(t.video, mvol() * (t.vol == null ? 1 : t.vol) * userGain(baseOf(t.id)) * outGain()); } catch (e) {}
 }
 $('vol').value = Math.round(masterVol * 100);
 const ICO_VOL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
@@ -2704,7 +2769,7 @@ document.addEventListener('visibilitychange', () => {
   tiles.forEach(t => { if (!t.local && t.video.srcObject && t.video.paused) startRemotePlayback(t); });
 });
 
-function showTile(id, stream, call, isLocal) {
+function showTile(id, stream, call, isLocal, kindOverride) {
   let t = tiles.get(id);
   if (!t) {
     const el = document.createElement('div'); el.className = 'tile';
@@ -2713,7 +2778,7 @@ function showTile(id, stream, call, isLocal) {
     const label = document.createElement('div'); label.className = 'label';
     el.append(video);
     t = { id, el, video, label, call: null, stream: null, note: null, snd: null, hbtn: null, noPreview: false, timer: 0, fps: 0, res: '', lastFrames: 0, lastT: 0, created: performance.now(), userMuted: false, autoMuted: false, needTap: false, hooked: null, local: !!isLocal, vol: 1, vslider: null };
-    if (isLocal && myKind === 'screen') {
+    if (isLocal && (kindOverride || myKind) === 'screen') {
       t.noPreview = true;
       t.note = document.createElement('div'); t.note.className = 'note';
       el.append(t.note);
@@ -2977,18 +3042,18 @@ function doRender() {
   syncAudio(); syncVoiceOut(); enforceBlocks();
 
   tiles.forEach((t, id) => {
-    const me = id === 'me';
-    const name = me ? myName + ' (' + T('you') + ')' : (people.get(id) || {}).name || '...';
-    const kind = me ? myKind : (people.get(id) || {}).kind;
+    const bid = baseOf(id), xt = isXTile(id), me = bid === 'me';
+    const name = me ? myName + ' (' + T('you') + ')' : (people.get(bid) || {}).name || '...';
+    const kind = me ? (xt ? xKind : myKind) : (xt ? xkinds.get(id) : (people.get(bid) || {}).kind);
     let text = name + ' — ' + (kind === 'cam' ? T('tagCam') : T('tagScreen'));
-    if (me) text += ' · ' + T(audioKey());
+    if (me) { if (!xt) text += ' · ' + T(audioKey()); }
     else {
       if (t.res) text += ' · ' + t.res;
       if (t.fps) text += ' · ' + t.fps + ' fps';
       if (t.stream && t.stream.getAudioTracks().length === 0) text += ' · ' + T('noAudio');
     }
     if (t._lt !== text) { t._lt = text; t.label.textContent = text; }
-    if (window.NS && NS.applyTag) { const pf = me ? (window.Acc && Acc.myProfile && Acc.myProfile()) : (people.get(id) || {}).prof; NS.applyTag(t.label, pf && pf.username); }   // pronome na frente do nome
+    if (window.NS && NS.applyTag) { const pf = me ? (window.Acc && Acc.myProfile && Acc.myProfile()) : (people.get(bid) || {}).prof; NS.applyTag(t.label, pf && pf.username); }   // pronome na frente do nome
   });
 
   const n = [...tiles.keys()].filter(id => !hidden.has(id)).length;
@@ -5143,6 +5208,7 @@ window.Acc = (() => {
       uploaded.forEach(([b, p]) => bg(sb.storage.from(b).remove([p])));
       if (err && err.code === '23505') msgTo('pfMsg', 'pfUserTaken', 'err');
       else if (err && err.upload) msgTo('pfMsg', 'pfUploadFail', 'err', { e: err.message });
+      else if (err && /rede inv|invalid (network|platform)/i.test(String(err.message || ''))) msgTo('pfMsg', 'accErr', 'err', { e: (err.message || '') + ' — ' + (typeof lang !== 'undefined' && String(lang).startsWith('en') ? 'run migracao_guns_lol.sql in Supabase (SQL Editor) so the server accepts guns.lol.' : 'rode o arquivo migracao_guns_lol.sql no Supabase (SQL Editor) para o servidor aceitar guns.lol.') });
       else msgTo('pfMsg', 'accErr', 'err', { e: (err && err.message) || String(err) });
     } finally {
       save.disabled = false;
@@ -7850,6 +7916,12 @@ function vozSend(ta, form, tk) {
   const d = ta.value.replace(/\s+$/, ''), v = (d ? d + '\n' : '') + tk;
   if (v.length > (ta.maxLength > 0 ? ta.maxLength : 1000)) return toast(LL('Mensagem grande demais para anexar o áudio.', 'Message too long to attach the audio.'));
   ta.value = v; ta.dispatchEvent(new Event('input')); form.requestSubmit();
+  // se o envio foi recusado (ex.: mensagem anterior há menos de 0,5 s) o código [voz:...] ficaria parado no campo: tenta de novo uma vez
+  setTimeout(() => {
+    if (!ta.value.includes(tk)) return;
+    try { form.requestSubmit(); } catch (e) {}
+    setTimeout(() => { if (ta.value.includes(tk)) { ta.value = ta.value.replace(tk, '').trim(); ta.dispatchEvent(new Event('input')); toast(LL('Não foi possível enviar o áudio agora. Tente de novo.', 'Could not send the audio right now. Try again.')); } }, 1500);
+  }, 900);
 }
 /* ----- arquivos nos chats (uploader próprio + serviços alternativos) ----- */
 const FILE_RE = /^\[arq:([0-9a-f-]{36}\/[A-Za-z0-9._-]{1,80})\|(\d{1,10})\|([A-Za-z0-9%._~!*'()-]{1,240})\]$/;
@@ -8067,22 +8139,46 @@ function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gra
     bar.append(del, pl, rg, tm, fxb, ok, fx);
     const send = async () => {
       if (s.sending) return; s.sending = true; au.pause(); busy(true);
-      if (s.blob === s.orig) {   // gravação "normal": confere se o arquivo realmente tem voz; se não tiver, refaz a partir da captura direta (que não depende do codec do navegador)
-        let ok = false, pk = 0;
-        try { const bf = await vozDecode(s.blob), d = bf.getChannelData(0); for (let i = 0; i < d.length; i += 5) pk = Math.max(pk, Math.abs(d[i])); ok = pk >= .004; } catch (e) { ok = false; }
-        if (!ok) {
+      const fail = m => { s.sending = false; busy(false); toast(m); };
+      try {
+        if (s.blob === s.orig) {
+          /* a voz sai da captura direta do microfone (WAV): não depende do codec do navegador, que era o que gravava arquivo sem som */
+          let done = false;
           const pb = vozPcm(s);
-          if (pb) { try { const r = await vozFx(pb, 'normal'); s.blob = vozWav(r); s.secs = Math.max(1, Math.round(r.duration)); s.ext = 'wav'; s.base = 'audio/wav'; } catch (e) {} }
-          else if ((s.peak || 0) < .02 && !confirm(LL('Esse áudio parece estar mudo. Enviar mesmo assim?', 'This audio seems to be silent. Send anyway?'))) { s.sending = false; busy(false); return; }
+          if (pb) {
+            try {
+              let pk = 0; const d0 = pb.getChannelData(0); for (let i = 0; i < d0.length; i += 5) pk = Math.max(pk, Math.abs(d0[i]));
+              if (pk >= .003) { const r = await vozFx(pb, 'normal'); const w = vozWav(r); if (w.size <= 10000000) { s.blob = w; s.secs = Math.max(1, Math.round(r.duration)); s.ext = 'wav'; s.base = 'audio/wav'; done = true; } }
+            } catch (e) {}
+          }
+          if (!done) {   // sem captura direta: confere se o arquivo gravado tem voz
+            let ok = false, pk = 0;
+            try { const bf = await vozDecode(s.blob), d = bf.getChannelData(0); for (let i = 0; i < d.length; i += 5) pk = Math.max(pk, Math.abs(d[i])); ok = pk >= .004; } catch (e) { ok = true; }   // não deu para decodificar aqui: manda assim mesmo (o player tem plano B)
+            if (!ok && (s.peak || 0) < .02 && !confirm(LL('Esse áudio parece estar mudo. Enviar mesmo assim?', 'This audio seems to be silent. Send anyway?'))) { s.sending = false; busy(false); return; }
+          }
+          if (st !== s) return;
         }
-        if (st !== s) return;
+        const { data: u } = await sb().auth.getUser(), id = u && u.user && u.user.id;
+        if (!id) return fail(LL('Faça login de novo para enviar áudio.', 'Sign in again to send audio.'));
+        const up1 = async (blob, ext, mime) => {
+          const path = id + '/' + Date.now() + '-' + rndHex(4) + '.' + ext;
+          const r = await sb().storage.from('voice-messages').upload(path, blob, { contentType: mime, cacheControl: '31536000', upsert: false });
+          return { path, error: r.error };
+        };
+        let up = await up1(s.blob, s.ext, s.base);
+        if (up.error && s.ext !== 'wav' && /mime|type|not supported|invalid/i.test(String(up.error.message || ''))) {   // o bucket recusou o formato: converte para WAV e tenta de novo
+          try {
+            const pb = vozPcm(s) || await vozDecode(s.orig), r = await vozFx(pb, 'normal'), w = vozWav(r);
+            const up2 = await up1(w, 'wav', 'audio/wav');
+            if (!up2.error) { up = up2; s.secs = Math.max(1, Math.round(r.duration)); }
+          } catch (e) {}
+        }
+        if (st !== s) { if (!up.error) sb().storage.from('voice-messages').remove([up.path]); return; }   // cancelou durante o envio
+        if (up.error) return fail(/not found|bucket/i.test(String(up.error.message)) ? LL('Falta rodar a migração SQL de áudio no Supabase.', 'The audio SQL migration still needs to be run in Supabase.') : LL('Não foi possível enviar o áudio: ', 'Could not send the audio: ') + String(up.error.message || up.error));
+        end(); vozSend(ta, form, '[voz:' + up.path + '|' + s.secs + ']');
+      } catch (e) {
+        if (st === s) fail(LL('Não foi possível enviar o áudio: ', 'Could not send the audio: ') + String((e && e.message) || e));
       }
-      const { data: u } = await sb().auth.getUser(), id = u && u.user && u.user.id;
-      const path = id + '/' + Date.now() + '-' + rndHex(4) + '.' + s.ext;
-      const up = id ? await sb().storage.from('voice-messages').upload(path, s.blob, { contentType: s.base, cacheControl: '31536000', upsert: false }) : { error: { message: 'login' } };
-      if (st !== s) { if (!up.error) sb().storage.from('voice-messages').remove([path]); return; }   // cancelou durante o envio
-      if (up.error) { s.sending = false; busy(false); return toast(/not found|bucket/i.test(String(up.error.message)) ? LL('Falta rodar a migração SQL de áudio no Supabase.', 'The audio SQL migration still needs to be run in Supabase.') : String(up.error.message || up.error)); }
-      end(); vozSend(ta, form, '[voz:' + path + '|' + s.secs + ']');
     };
   }
 }
@@ -9176,7 +9272,16 @@ function rolePicker(m, host) {
     chain = chain.then(async () => {
       const set = new Set(mroles.get(m.user_id) || []);
       snap.forEach((on, id) => { if (on) set.add(id); else set.delete(id); });
-      const { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
+      let { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
+      if (error) {   // plano B: grava direto na tabela, um cargo a mais ou a menos por vez (precisa da migração migracao_varios_cargos.sql para a tabela aceitar vários cargos por pessoa)
+        const before = new Set(mroles.get(m.user_id) || []);
+        const add = [...set].filter(x => !before.has(x)), del = [...before].filter(x => !set.has(x));
+        let e2 = null;
+        for (const rid of del) { const r = await sb().from('member_roles').delete().eq('server_id', cur.id).eq('user_id', m.user_id).eq('role_id', rid); if (r.error) { e2 = r.error; break; } }
+        if (!e2 && add.length) { const r = await sb().from('member_roles').insert(add.map(rid => ({ server_id: cur.id, user_id: m.user_id, role_id: rid }))); if (r.error) e2 = r.error; }
+        error = e2 ? (error || e2) : null;
+        if (error && e2 && /duplicate|unique|23505/i.test(String(e2.message || '') + (e2.code || ''))) error = { message: LL('O banco só aceita 1 cargo por pessoa. Rode o arquivo migracao_varios_cargos.sql no Supabase (SQL Editor).', 'The database only allows 1 role per person. Run migracao_varios_cargos.sql in Supabase (SQL Editor).') };
+      }
       if (error) { boxes.forEach((c, id) => { c.checked = hasRole(m.user_id, id); }); return err(error); }
       mroles.set(m.user_id, set); renderMembers(); repaintNames();
     }).catch(() => {});
