@@ -3800,6 +3800,315 @@ window.NSTr = (() => {
   return { bar, send, apply, personBtn, setIn, inLang, name, voiceText, _expand: expand, _dict: DICT, _merged: MERGED };
 })();
 </script>
+<style>
+  /* v40: níveis, boas-vindas e ajuste de imagem */
+  .lvl-chip { color: var(--mut); font-size: .68rem; font-weight: 700; }
+  .sysev { display: grid; gap: 4px; justify-items: start; min-width: 0; }
+  .sysev > small { font-size: .68rem; }
+  .wel-card { --c: #6c7cff; position: relative; overflow: hidden; width: min(100%, 440px); border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 14px; background: color-mix(in srgb, var(--c) 12%, #0d1226); color: #eef1fb; }
+  .wel-body { position: relative; display: flex; align-items: center; gap: 12px; padding: 14px; }
+  .wel-tx { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.45; }
+  .wel-tx b { font: 800 1.02rem/1.3 'Manrope', sans-serif; }
+  .wel-tx span { font-size: .9rem; color: #dbe2f4; }
+  .wel-img { display: block; width: 100%; max-height: 260px; object-fit: cover; }
+  .wel-card.bg { min-height: 160px; display: grid; align-items: end; }
+  .wel-card.bg .wel-img { position: absolute; inset: 0; height: 100%; max-height: none; }
+  .wel-card.bg .wel-body { background: linear-gradient(transparent, rgba(5, 8, 18, .88) 35%); padding-top: 34px; text-shadow: 0 1px 4px #000; }
+  .dlg .wel-card { width: 100%; }
+  .lvl-card { display: flex; align-items: center; gap: 10px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(108, 124, 255, .1); font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; }
+  .rank-row { display: flex; align-items: center; gap: 10px; }
+  .rank-pos { flex: 0 0 32px; font-weight: 800; }
+  .rank-col { display: grid; flex: 1; gap: 3px; min-width: 0; }
+  .rank-col b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rank-col progress { width: 100%; height: 7px; accent-color: var(--acc); }
+  .crop-stage { position: relative; justify-self: center; width: 100%; overflow: hidden; border-radius: 14px; background: #050813; cursor: grab; touch-action: none; user-select: none; }
+  .crop-stage:active { cursor: grabbing; }
+  .crop-stage img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; pointer-events: none; }
+  .crop-stage.round { max-width: 320px; }
+  .crop-stage.round::after { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(3, 6, 15, .66); border: 2px solid rgba(255, 255, 255, .85); pointer-events: none; }
+  .crop-zoom { display: flex; align-items: center; gap: 10px; }
+  .crop-zoom input { flex: 1; min-width: 0; min-height: 0; height: 24px; padding: 0; border: 0; background: transparent; box-shadow: none; accent-color: var(--acc); }
+  .crop-zoom button { flex: 0 0 auto; width: 38px; min-height: 38px; padding: 0; }
+</style>
+<script>
+/* =====================  AJUSTE DE FOTO E BANNER (zoom e posição), mantendo o GIF animado  ===================== */
+window.NSCrop = (() => {
+  const L = (pt, en) => String(typeof lang !== 'undefined' ? lang : 'pt').startsWith('en') ? en : pt;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const tick = () => new Promise(r => setTimeout(r, 0));
+
+  /* ---------- leitura de GIF ---------- */
+  function lzwDecode(data, minSize, count) {
+    const out = new Uint8Array(count), prefix = new Int16Array(4096), suffix = new Uint8Array(4096), stack = new Uint8Array(4097);
+    const clear = 1 << minSize, eoi = clear + 1;
+    let size = minSize + 1, next = eoi + 1, prev = -1, first = 0, bits = 0, nbits = 0, i = 0, o = 0;
+    for (let k = 0; k < clear; k++) suffix[k] = k;
+    while (o < count) {
+      while (nbits < size) { if (i >= data.length) return out; bits |= data[i++] << nbits; nbits += 8; }
+      let code = bits & ((1 << size) - 1); bits >>>= size; nbits -= size;
+      if (code === clear) { size = minSize + 1; next = eoi + 1; prev = -1; continue; }
+      if (code === eoi) break;
+      if (prev < 0) { if (code >= clear) break; out[o++] = first = suffix[code]; prev = code; continue; }
+      const incoming = code; let sp = 0;
+      if (code > next) break;
+      if (code === next) { stack[sp++] = first; code = prev; }
+      while (code >= clear) { stack[sp++] = suffix[code]; code = prefix[code]; }
+      first = suffix[code]; stack[sp++] = first;
+      while (sp && o < count) out[o++] = stack[--sp];
+      if (next < 4096) { prefix[next] = prev; suffix[next] = first; next++; if (next === (1 << size) && size < 12) size++; }
+      prev = incoming;
+    }
+    return out;
+  }
+  function parseGif(b) {
+    let p = 6;
+    const u16 = () => { const v = b[p] | (b[p + 1] << 8); p += 2; return v; };
+    const blocks = () => { const parts = []; let n = 0; while (p < b.length) { const len = b[p++]; if (!len) break; parts.push(b.subarray(p, p + len)); n += Math.min(len, b.length - p); p += len; } const all = new Uint8Array(n); let o = 0; parts.forEach(x => { all.set(x, o); o += x.length; }); return all; };
+    const w = u16(), h = u16(), flags = b[p++]; p += 2;
+    if (!w || !h || w * h > 4096 * 4096) throw new Error('gif');
+    let gct = null; if (flags & 0x80) { const n = 3 * (2 << (flags & 7)); gct = b.subarray(p, p + n); p += n; }
+    const frames = []; let gce = { delay: 10, trans: -1, disposal: 0 }, loop = null;
+    while (p < b.length) {
+      const id = b[p++];
+      if (id === 0x3b) break;
+      if (id === 0x21) {
+        const label = b[p++];
+        if (label === 0xf9) { const f = b[p + 1]; gce = { delay: b[p + 2] | (b[p + 3] << 8), trans: (f & 1) ? b[p + 4] : -1, disposal: (f >> 2) & 7 }; p += b[p] + 2; }
+        else if (label === 0xff) { const name = String.fromCharCode(...b.subarray(p + 1, p + 12)); p += b[p] + 1; const d = blocks(); if (/^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(name) && d[0] === 1) loop = d[1] | (d[2] << 8); }
+        else blocks();
+      } else if (id === 0x2c) {
+        const x = u16(), y = u16(), fw = u16(), fh = u16(), f = b[p++];
+        let ct = gct; if (f & 0x80) { const n = 3 * (2 << (f & 7)); ct = b.subarray(p, p + n); p += n; }
+        const min = b[p++], data = blocks();
+        if (ct && fw && fh && fw * fh <= 4096 * 4096 && min >= 2 && min <= 8) frames.push({ x, y, w: fw, h: fh, interlace: !!(f & 0x40), ct, min, data, ...gce });
+        gce = { delay: 10, trans: -1, disposal: 0 };
+        if (frames.length >= 400) break;
+      } else break;
+    }
+    if (!frames.length) throw new Error('gif');
+    return { w, h, frames, loop };
+  }
+  /* monta cada quadro completo (respeitando transparência e "disposal") e entrega para cb */
+  async function eachFrame(g, cb) {
+    const screen = new Uint8ClampedArray(g.w * g.h * 4);
+    for (let n = 0; n < g.frames.length; n++) {
+      const f = g.frames[n], idx = lzwDecode(f.data, f.min, f.w * f.h), backup = f.disposal === 3 ? screen.slice() : null;
+      const rows = [];
+      if (f.interlace) [[0, 8], [4, 8], [2, 4], [1, 2]].forEach(([s, st]) => { for (let y = s; y < f.h; y += st) rows.push(y); });
+      for (let r = 0; r < f.h; r++) {
+        const y = f.y + (f.interlace ? rows[r] : r); if (y >= g.h) continue;
+        for (let c = 0; c < f.w && f.x + c < g.w; c++) {
+          const v = idx[r * f.w + c]; if (v === f.trans) continue;
+          const o = (y * g.w + f.x + c) * 4;
+          screen[o] = f.ct[v * 3]; screen[o + 1] = f.ct[v * 3 + 1]; screen[o + 2] = f.ct[v * 3 + 2]; screen[o + 3] = 255;
+        }
+      }
+      await cb(screen, f.delay, n);
+      if (f.disposal === 2) for (let y = f.y; y < Math.min(g.h, f.y + f.h); y++) screen.fill(0, (y * g.w + f.x) * 4, (y * g.w + Math.min(g.w, f.x + f.w)) * 4);
+      else if (backup) screen.set(backup);
+      if (n % 4 === 3) await tick();
+    }
+  }
+
+  /* ---------- escrita de GIF ---------- */
+  function palette(px, skip) {   // corte mediano em até 255 cores (a 256ª fica para transparência)
+    const hist = new Map();
+    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+      if (px[i + 3] < 128 || (skip && skip[j])) continue;
+      const k = ((px[i] >> 3) << 10) | ((px[i + 1] >> 3) << 5) | (px[i + 2] >> 3);
+      let e = hist.get(k); if (!e) hist.set(k, e = [0, 0, 0, 0, k]);
+      e[0]++; e[1] += px[i]; e[2] += px[i + 1]; e[3] += px[i + 2];
+    }
+    const info = list => {
+      let ch = 1, range = -1, n = 0;
+      for (let c = 1; c <= 3; c++) { let lo = 255, hi = 0; for (const e of list) { const v = e[c] / e[0]; if (v < lo) lo = v; if (v > hi) hi = v; } if (hi - lo > range) { range = hi - lo; ch = c; } }
+      for (const e of list) n += e[0];
+      return { list, ch, n, score: list.length > 1 ? range * Math.sqrt(n) : -1 };
+    };
+    const boxes = hist.size ? [info([...hist.values()])] : [];
+    while (boxes.length && boxes.length < 255) {
+      let bi = 0; for (let i = 1; i < boxes.length; i++) if (boxes[i].score > boxes[bi].score) bi = i;
+      const bx = boxes[bi]; if (bx.list.length < 2) break;
+      bx.list.sort((a, b) => a[bx.ch] / a[0] - b[bx.ch] / b[0]);
+      let acc = 0, cut = 1; for (; cut < bx.list.length - 1; cut++) { acc += bx.list[cut - 1][0]; if (acc >= bx.n / 2) break; }
+      boxes.splice(bi, 1, info(bx.list.slice(0, cut)), info(bx.list.slice(cut)));
+    }
+    const colors = new Uint8Array(768), map = new Uint8Array(32768);
+    boxes.forEach((bx, i) => {
+      let r = 0, g = 0, b = 0;
+      for (const e of bx.list) { r += e[1]; g += e[2]; b += e[3]; map[e[4]] = i; }
+      colors[i * 3] = Math.round(r / bx.n); colors[i * 3 + 1] = Math.round(g / bx.n); colors[i * 3 + 2] = Math.round(b / bx.n);
+    });
+    return { colors, map };
+  }
+  function lzwEncode(idx, push) {
+    const clear = 256, eoi = 257;
+    let size = 9, next = 258, bits = 0, nbits = 0, dict = new Map();
+    const blk = new Uint8Array(255); let bl = 0;
+    const byte = v => { blk[bl++] = v; if (bl === 255) { push([255]); push(blk.slice()); bl = 0; } };
+    const emit = c => { bits |= c << nbits; nbits += size; while (nbits >= 8) { byte(bits & 255); bits >>>= 8; nbits -= 8; } };
+    emit(clear);
+    let cur = idx[0];
+    for (let i = 1; i < idx.length; i++) {
+      const k = idx[i], key = (cur << 8) | k, hit = dict.get(key);
+      if (hit !== undefined) { cur = hit; continue; }
+      emit(cur);
+      if (next === 4096) { emit(clear); dict = new Map(); size = 9; next = 258; }
+      else { if (next >= (1 << size)) size++; dict.set(key, next++); }
+      cur = k;
+    }
+    emit(cur); emit(eoi);
+    if (nbits > 0) byte(bits & 255);
+    if (bl) { push([bl]); push(blk.slice(0, bl)); }
+    push([0]);
+  }
+
+  /* recorta todos os quadros; "delta" grava só o que mudou (arquivo bem menor), quando não há transparência */
+  async function encodeGif(g, crop, W, H, step, delta, limit) {
+    const src = document.createElement('canvas'); src.width = g.w; src.height = g.h;
+    const dst = document.createElement('canvas'); dst.width = W; dst.height = H;
+    const sx = src.getContext('2d'), dx = dst.getContext('2d', { willReadFrequently: true });
+    dx.imageSmoothingQuality = 'high';
+    const parts = []; let total = 0;
+    const push = a => { const u = a instanceof Uint8Array ? a : Uint8Array.from(a); parts.push(u); total += u.length; };
+    const le = v => [v & 255, (v >> 8) & 255];
+    push([71, 73, 70, 56, 57, 97, ...le(W), ...le(H), 0x70, 0, 0]);
+    if (g.loop !== null && g.frames.length > 1) push([0x21, 0xff, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, ...le(g.loop), 0]);
+    let prev = null, pending = null, abort = '';
+    const flush = () => {
+      if (!pending) return;
+      const { idx, colors, delay, hasTrans } = pending; pending = null;
+      push([0x21, 0xf9, 4, ((delta ? 1 : 2) << 2) | (hasTrans ? 1 : 0), ...le(Math.min(65535, delay)), 255, 0]);
+      push([0x2c, 0, 0, 0, 0, ...le(W), ...le(H), 0x87]); push(colors); push([8]);
+      lzwEncode(idx, push);
+    };
+    await eachFrame(g, async (screen, delay, n) => {
+      if (abort) return;
+      if (n % step) { if (pending) pending.delay += delay; return; }
+      flush();
+      if (total > limit) { abort = 'big'; return; }
+      sx.putImageData(new ImageData(screen, g.w, g.h), 0, 0);
+      dx.clearRect(0, 0, W, H); dx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H);
+      const px = dx.getImageData(0, 0, W, H).data, same = new Uint8Array(W * H);
+      let hasTrans = false;
+      for (let i = 0, j = 0; j < W * H; i += 4, j++) {
+        if (px[i + 3] < 128) { if (delta) { abort = 'alpha'; return; } hasTrans = true; }
+        else if (delta && prev && px[i] === prev[i] && px[i + 1] === prev[i + 1] && px[i + 2] === prev[i + 2]) { same[j] = 1; hasTrans = true; }
+      }
+      const pal = palette(px, same), idx = new Uint8Array(W * H);
+      for (let i = 0, j = 0; j < W * H; i += 4, j++) idx[j] = (px[i + 3] < 128 || same[j]) ? 255 : pal.map[((px[i] >> 3) << 10) | ((px[i + 1] >> 3) << 5) | (px[i + 2] >> 3)];
+      prev = px; pending = { idx, colors: pal.colors, delay, hasTrans };
+    });
+    if (abort === 'alpha') return encodeGif(g, crop, W, H, step, false, limit);
+    if (abort) return null;
+    flush(); push([0x3b]);
+    return total > limit ? null : new Blob(parts, { type: 'image/gif' });
+  }
+  async function cropGif(buf, crop, outW, outH, maxBytes) {
+    const g = parseGif(new Uint8Array(buf));
+    let W = Math.max(16, Math.min(outW, Math.round(crop.w))), step = 1;
+    for (let t = 0; t < 9; t++) {
+      const blob = await encodeGif(g, crop, W, Math.max(1, Math.round(W * outH / outW)), step, true, maxBytes);
+      if (blob) return blob;
+      // não coube no limite: primeiro diminui o tamanho, depois pula quadros
+      if (t % 3 === 2) step *= 2; else W = Math.max(16, Math.round(W * .78));
+    }
+    return null;
+  }
+
+  async function cropStill(img, crop, outW, outH, maxBytes) {
+    let W = Math.max(16, Math.min(outW, Math.round(crop.w)));
+    const toBlob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
+    for (let t = 0; t < 8; t++) {
+      const c = document.createElement('canvas'); c.width = W; c.height = Math.max(1, Math.round(W * outH / outW));
+      const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
+      x.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, c.width, c.height);
+      let b = await toBlob(c, 'image/webp', .92);
+      if (!b || b.type !== 'image/webp') b = await toBlob(c, 'image/png');       // Safari não grava WebP
+      if (b && b.size > maxBytes && b.type === 'image/png') b = await toBlob(c, 'image/jpeg', .9);
+      if (b && b.size <= maxBytes) return b;
+      W = Math.round(W * .8);
+    }
+    return null;
+  }
+
+  /* ---------- janela de ajuste ---------- */
+  // devolve: Blob recortado, ou null se a pessoa cancelar
+  async function open(file, mime, o) {
+    const url = URL.createObjectURL(file);
+    const img = new Image(); img.src = url; img.alt = ''; img.draggable = false;
+    try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); throw new Error(L('Não consegui abrir essa imagem.', 'Could not open that image.')); }
+    const nw = img.naturalWidth, nh = img.naturalHeight, ratio = o.w / o.h;
+    return new Promise(resolve => {
+      const d = el('dialog', 'dlg'), w = el('div', 'dlg-in'), head = el('div', 'dlg-head');
+      d.style.width = 'min(94vw, 520px)';
+      let result = null, busy = false;
+      const x = el('button', 'sec x', '✕'); x.type = 'button'; x.onclick = () => d.close();
+      head.append(el('h2', '', o.title), x);
+      const stage = el('div', 'crop-stage' + (o.round ? ' round' : '')); stage.tabIndex = 0; stage.style.aspectRatio = o.w + ' / ' + o.h; stage.append(img);
+      const zr = el('div', 'crop-zoom'), range = el('input'); range.type = 'range'; range.min = '1'; range.max = '5'; range.step = '0.01'; range.value = '1'; range.setAttribute('aria-label', 'Zoom');
+      const minus = el('button', 'sec', '−'), plus = el('button', 'sec', '+'); minus.type = plus.type = 'button';
+      zr.append(minus, range, plus);
+      const note = el('p', 'amsg'); note.setAttribute('role', 'status');
+      const acts = el('div', 'dlg-actions'), no = el('button', 'sec', L('Cancelar', 'Cancel')), ok = el('button', '', L('Aplicar', 'Apply'));
+      no.type = ok.type = 'button'; no.onclick = () => d.close(); acts.append(no, ok);
+      w.append(head, stage, el('p', 'mut', L('Arraste para posicionar. Use o controle, a roda do mouse ou dois dedos para dar zoom.', 'Drag to position. Use the slider, mouse wheel or two fingers to zoom.')), zr, note, acts);
+      d.append(w); document.body.append(d);
+
+      // centro do recorte em pixels da imagem + zoom (1 = preenche a moldura)
+      let zoom = 1, cx = nw / 2, cy = nh / 2;
+      const baseW = () => Math.min(nw, nh * ratio);
+      const rect = () => { const cw = baseW() / zoom, ch = cw / ratio; cx = Math.min(nw - cw / 2, Math.max(cw / 2, cx)); cy = Math.min(nh - ch / 2, Math.max(ch / 2, cy)); return { x: Math.max(0, cx - cw / 2), y: Math.max(0, cy - ch / 2), w: cw, h: ch }; };
+      const paint = () => { const r = rect(), k = stage.clientWidth / r.w; img.style.width = nw + 'px'; img.style.height = nh + 'px'; img.style.transform = 'translate(' + (-r.x * k) + 'px,' + (-r.y * k) + 'px) scale(' + k + ')'; range.value = String(zoom); };
+      const setZoom = (z, px, py) => {   // px, py: ponto da moldura (0..1) que fica parado
+        const a = rect(); px = px == null ? .5 : px; py = py == null ? .5 : py;
+        const ix = a.x + px * a.w, iy = a.y + py * a.h;
+        zoom = Math.min(5, Math.max(1, z));
+        const cw = baseW() / zoom, ch = cw / ratio;
+        cx = ix + (.5 - px) * cw; cy = iy + (.5 - py) * ch; paint();
+      };
+      const pan = (dx, dy) => { const r = rect(), k = stage.clientWidth / r.w; cx -= dx / k; cy -= dy / k; paint(); };
+      range.oninput = () => setZoom(+range.value);
+      minus.onclick = () => setZoom(zoom / 1.2); plus.onclick = () => setZoom(zoom * 1.2);
+      const rel = (a, b) => { const r = stage.getBoundingClientRect(); return [(a - r.left) / r.width, (b - r.top) / r.height]; };
+      stage.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoom * Math.exp(-e.deltaY * .0015), ...rel(e.clientX, e.clientY)); }, { passive: false });
+      const pts = new Map();
+      stage.onpointerdown = e => { e.preventDefault(); stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); };
+      stage.onpointermove = e => {
+        const last = pts.get(e.pointerId); if (!last) return;
+        const before = [...pts.values()];
+        pts.set(e.pointerId, [e.clientX, e.clientY]);
+        if (pts.size === 1) return pan(e.clientX - last[0], e.clientY - last[1]);
+        const after = [...pts.values()], dist = a => Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]) || 1;
+        setZoom(zoom * dist(after) / dist(before), ...rel((after[0][0] + after[1][0]) / 2, (after[0][1] + after[1][1]) / 2));
+      };
+      stage.onpointerup = stage.onpointercancel = e => pts.delete(e.pointerId);
+      stage.onkeydown = e => {
+        const k = { ArrowLeft: [12, 0], ArrowRight: [-12, 0], ArrowUp: [0, 12], ArrowDown: [0, -12] }[e.key];
+        if (k) { e.preventDefault(); pan(...k); } else if (e.key === '+' || e.key === '=') setZoom(zoom * 1.1); else if (e.key === '-') setZoom(zoom / 1.1);
+      };
+      ok.onclick = async () => {
+        if (busy) return; busy = true; ok.disabled = true;
+        note.textContent = mime === 'image/gif' ? L('Preparando o GIF, aguarde...', 'Preparing the GIF, please wait...') : L('Preparando...', 'Preparing...');
+        await new Promise(r => setTimeout(r, 30));
+        try {
+          const r = rect();
+          const blob = mime === 'image/gif' ? await cropGif(await file.arrayBuffer(), r, o.gifW, Math.round(o.gifW / ratio), o.maxBytes) : await cropStill(img, r, o.w, o.h, o.maxBytes);
+          if (!blob) throw new Error('big');
+          result = blob; d.close();
+        } catch (e) {
+          console.warn(e); busy = false; ok.disabled = false; note.className = 'amsg err';
+          note.textContent = e.message === 'big' ? L('Essa imagem ficou grande demais. Tente um GIF mais curto.', 'That image is still too large. Try a shorter GIF.') : L('Não consegui processar essa imagem. Tente outro arquivo.', 'Could not process that image. Try another file.');
+        }
+      };
+      const onResize = () => paint(); window.addEventListener('resize', onResize);
+      d.addEventListener('close', () => { window.removeEventListener('resize', onResize); d.remove(); URL.revokeObjectURL(url); resolve(result); });
+      d.showModal(); paint();
+    });
+  }
+  return { open };
+})();
+</script>
 <script>
 /* =====================================================================
    CONTAS (Supabase)  —  CONFIGURE AQUI
@@ -3840,7 +4149,7 @@ const ACC_I18N = {
   pfTitle:'Seu perfil', pfBanner:'Trocar banner', pfAvatar:'Trocar foto', pfRemove:'Remover',
   pfName:'Nome de exibição', pfUser:'Nome de usuário', pfBio:'Descrição', pfBioPh:'Conte algo sobre você',
   pfSave:'Salvar perfil', pfCancel:'Cancelar', pfSaving:'Salvando...',
-  pfHint:'PNG, JPG, WebP ou GIF animado. Foto até 2 MB, banner até 4 MB.',
+  pfHint:'PNG, JPG, WebP ou GIF animado, até 15 MB. Depois de escolher, ajuste o zoom e a posição.',
   cnTitle:'Conexões', cnHint:'Mostre suas outras contas no perfil. Você só informa o usuário; elas não são verificadas.', cnAdd:'Adicionar', cnPh:'seu usuário (ex.: net)',
   cnBad:'Usuário inválido: use só letras, números, ponto, _ ou - (até 40).', cnMax:'Máximo de 8 conexões.', cnLoading:'Carregando...',
   cnNeed:'Falta rodar a migração SQL v20 no Supabase para usar conexões e data de criação da conta.', cardCreated:'Conta criada em {d}', cardConns:'Conexões',
@@ -3887,7 +4196,7 @@ const ACC_I18N = {
   pfTitle:'Your profile', pfBanner:'Change banner', pfAvatar:'Change photo', pfRemove:'Remove',
   pfName:'Display name', pfUser:'Username', pfBio:'Bio', pfBioPh:'Tell us something about you',
   pfSave:'Save profile', pfCancel:'Cancel', pfSaving:'Saving...',
-  pfHint:'PNG, JPG, WebP or animated GIF. Photo up to 2 MB, banner up to 4 MB.',
+  pfHint:'PNG, JPG, WebP or animated GIF, up to 15 MB. After choosing, adjust zoom and position.',
   cnTitle:'Connections', cnHint:'Show your other accounts on your profile. You only enter the username; they are not verified.', cnAdd:'Add', cnPh:'your username (e.g. net)',
   cnBad:'Invalid username: letters, numbers, dot, _ or - only (up to 40).', cnMax:'Maximum of 8 connections.', cnLoading:'Loading...',
   cnNeed:'The v20 SQL migration still needs to be run in Supabase to use connections and account creation date.', cardCreated:'Account created on {d}', cardConns:'Connections',
@@ -4606,14 +4915,37 @@ window.Acc = (() => {
     return null;
   }
 
+  // animação em WebP/PNG não dá para recortar sem perder o movimento: nesse caso vai o arquivo original
+  async function isAnimated(file, mime) {
+    if (mime !== 'image/webp' && mime !== 'image/png') return false;
+    const head = new TextDecoder('latin1').decode(await file.slice(0, 4096).arrayBuffer());
+    return mime === 'image/png' ? head.includes('acTL') : (head.slice(12, 16) === 'VP8X' && (head.charCodeAt(20) & 2) !== 0);
+  }
+
   async function pickFile(kind, file) {
     if (!file || !pend) return;
     const bucket = kind === 'avatar' ? 'avatars' : 'banners';
-    if (file.size > LIMITS[bucket]) return msgTo('pfMsg', 'pfTooBig', 'err', { mb: LIMITS[bucket] / 1048576 });
-    const type = await sniff(file);
+    const MAX_IN = 15 * 1048576;   // o arquivo escolhido pode ser maior: o recorte reduz antes de enviar
+    if (file.size > MAX_IN) return msgTo('pfMsg', 'pfTooBig', 'err', { mb: 15 });
+    let type = await sniff(file);
     if (!type) return msgTo('pfMsg', 'pfBadType', 'err');
+    const target = pend;
+    let out = file;
+    if (await isAnimated(file, type.mime)) {
+      if (file.size > LIMITS[bucket]) return msgTo('pfMsg', 'pfTooBig', 'err', { mb: LIMITS[bucket] / 1048576 });
+      alert(L3('Esse formato animado não permite ajustar o zoom. Ele será usado inteiro. Para ajustar, use um GIF.', 'This animated format cannot be zoomed. It will be used as is. Use a GIF to adjust it.'));
+    } else {
+      const av = kind === 'avatar';
+      try {
+        out = await NSCrop.open(file, type.mime, { title: av ? L3('Ajustar foto', 'Adjust photo') : L3('Ajustar banner', 'Adjust banner'), round: av,
+          w: av ? 512 : 1500, h: av ? 512 : 500, gifW: av ? 320 : 900, maxBytes: LIMITS[bucket] });
+      } catch (e) { return msgTo('pfMsg', 'accErr', 'err', { e: e.message }); }
+      if (!out) return;                       // cancelou
+      type = await sniff(out);
+    }
+    if (pend !== target) return;              // fechou o perfil enquanto ajustava
     if (pend[kind]) URL.revokeObjectURL(pend[kind].url);
-    pend[kind] = { file, type, url: URL.createObjectURL(file) };
+    pend[kind] = { file: out, type, url: URL.createObjectURL(out) };
     pend[kind === 'avatar' ? 'rmAvatar' : 'rmBanner'] = false;
     msgTo('pfMsg', null);
     paintPreview();
@@ -5367,7 +5699,9 @@ applyLang();
   .nsed .chips button.fch { font-size: .92rem; }
   .nsed input[type=color] { width: 40px; min-height: 30px; height: 30px; padding: 2px; border-radius: 8px; flex: 0 0 auto; }
   .sv-mem .sgrp { text-transform: none; }
-  .sv-mem .sgrp span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sv-mem .sgrp { justify-content: flex-start; gap: 6px; flex: 0 0 auto; }
+  .sv-mem .sgrp .sgname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 3px; margin: -3px 0; line-height: 1.5; }
+  .sv-mem .sgrp .sgcount { flex: 0 0 auto; white-space: nowrap; letter-spacing: normal; line-height: 1.5; font-family: 'Manrope', sans-serif; }
   .rdot { --c: #99aab5; width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; background: var(--c); }
 
   .gb { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
@@ -5989,7 +6323,7 @@ function srvRefresh(quiet) {
       await loadServers(); if (!cur || cur.id !== id) return;
       if (quiet) { const r = await sb().rpc('list_members', { p_server: id }); if (!cur || cur.id !== id) return; if (JSON.stringify(r.data || []) !== JSON.stringify(mem)) loadMembers(); }
       else loadMembers();
-      await Promise.all([loadRoles(), loadEmojis(), loadEveryone()]);
+      await Promise.all([loadRoles(), loadEmojis(), loadEveryone(), loadFeatures()]);
       if (cur && cur.id === id) renderChans();
     } catch (e) {}
   }, quiet ? 0 : 250);
@@ -6607,7 +6941,7 @@ async function openServer(id) {
   setSrvName(); $('svTitle').textContent = ''; $('svMsgs').textContent = ''; $('svForm').classList.add('hidden'); $('svMem').textContent = ''; pins = []; pinSet = new Set(); syncChanFlags(); $('svMem').classList.remove('open');
   paintDesc();
   view.classList.remove('hidden'); layout();
-  await Promise.all([loadChans(), loadMembers(), loadRoles(), loadEmojis(), loadEveryone()]);
+  await Promise.all([loadChans(), loadMembers(), loadRoles(), loadEmojis(), loadEveryone(), loadFeatures()]);
   if (cur !== s) return;
   renderChans();
   const first = chans.find(c => c.kind === 'text');
@@ -6771,6 +7105,7 @@ function memRow(m) {
   const col = el('div', 'mcol'), nm = el('b', 'mname', m.display_name);
   paintName(nm, m.user_id, m.username);
   col.append(nm);
+  const lv = levelChip(m.user_id); if (lv) col.append(lv);
   r.append(col); r.onclick = () => { $('svMem').classList.remove('open'); A().showCard(m); };
   r.dataset.u = m.user_id; r.append(presDot(m.user_id, 'pos-mem')); if (!stOf(m.user_id)) r.classList.add('off');
   return r;
@@ -6781,10 +7116,10 @@ function renderMembers() {
   const take = fn => mem.filter(m => !used.has(m.user_id) && fn(m)).map(m => (used.add(m.user_id), m)).sort((a, b) => (stOf(b.user_id) ? 1 : 0) - (stOf(a.user_id) ? 1 : 0));
   const section = (label, list, color, ns) => {
     if (!list.length) return;
-    const h = el('div', 'sgrp'), sp = el('span', '', label + ' — ' + list.length);
-    if (color) sp.style.color = color;
+    const h = el('div', 'sgrp'), sp = el('span', 'sgname', label), qt = el('span', 'sgcount', '— ' + list.length);
+    if (color) { sp.style.color = color; qt.style.color = color; }
     if (ns && window.NS) NS.style(sp, ns, color);
-    h.append(sp); box.append(h); list.forEach(m => box.append(memRow(m)));
+    h.title = label + ' — ' + list.length; h.append(sp, qt); box.append(h); list.forEach(m => box.append(memRow(m)));
   };
   if (!ownerHidden()) section(ownerName(), take(m => m.role === 'owner'), ownerColor(), ownerNs());
   if (!baseHidden('admin')) section(cleanStr(cur && cur.admin_role_name, 24) || t('grpAdmin'), take(m => m.role === 'admin'), baseCustomColor('admin'), baseStyled('admin') ? baseNs('admin') : undefined);
@@ -7718,7 +8053,7 @@ async function pickChan(c) {
   if (res.error) return err(res.error);
   (res.data || []).reverse().forEach(r => addMsg(r));
   $('svMsgs').scrollTop = $('svMsgs').scrollHeight;
-  loadReacts(c); loadPins(c);
+  loadReacts(c); loadPins(c); loadEvents(c, (res.data || []).length >= 50);
 }
 async function loadReacts(c) {
   const { data, error } = await sb().rpc('ns_list_reactions', { p_channel: c.id });
@@ -7767,7 +8102,8 @@ function addMsg(r) {
 const GROUP_MS = 5 * 60 * 1000;
 function regroup() {
   let prev = null;
-  $('svMsgs').querySelectorAll('.msg').forEach(m => {
+  $('svMsgs').querySelectorAll('.msg, .sysev').forEach(m => {
+    if (m.classList.contains('sysev')) { prev = null; return; }
     const ts = +m.dataset.ts || 0;
     const cont = !!prev && !!m.dataset.uid && prev.dataset.uid === m.dataset.uid && ts - (+prev.dataset.ts || 0) >= 0 && ts - (+prev.dataset.ts || 0) < GROUP_MS;
     m.classList.toggle('cont', cont);
@@ -7875,6 +8211,7 @@ function subscribe() {
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'channel_categories' }, async () => { await loadChans(); renderChans(); })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'servers', filter: 'id=eq.' + id }, async () => { await loadServers(); if (cur) $('svName').textContent = cur.name + ' ▾'; })
     .subscribe(st => rtStat(st));
+  subscribeEvents(id);
   // aviso direto entre os clientes (não depende da replicação do banco): quem altera avisa, todos atualizam na hora
   NSSYNC.ok = false; NSSYNC.down = false;
   NSSYNC.ch = sb().channel('srvsync:' + id, { config: { broadcast: { self: false } } })
@@ -7886,8 +8223,8 @@ function subscribe() {
 function rtStat(st) { if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') NSSYNC.down = true; else if (st === 'SUBSCRIBED' && NSSYNC.down && NSSYNC.ok) { NSSYNC.down = false; srvRefresh(true); } }
 function unsub() {
   if (srvTyp) { srvTyp.destroy(); srvTyp = null; }
-  [rt, rt2, NSSYNC.ch].forEach(c => { if (c) { try { sb().removeChannel(c); } catch (e) {} } });
-  rt = null; rt2 = null; NSSYNC.ch = null; NSSYNC.ok = false; clearInterval(NSSYNC.poll); clearTimeout(NSSYNC.t);
+  [rt, rt2, rt3, NSSYNC.ch].forEach(c => { if (c) { try { sb().removeChannel(c); } catch (e) {} } });
+  rt = null; rt2 = null; rt3 = null; NSSYNC.ch = null; NSSYNC.ok = false; clearInterval(NSSYNC.poll); clearTimeout(NSSYNC.t);
   if (vpViewId) { const e = vpMap.get(vpViewId); if (e) { e.refs.delete('view'); if (!e.refs.size) vpRemove(e); } vpViewId = null; }
 }
 
@@ -8428,6 +8765,10 @@ function dlgSettings() {
     const row2 = el('div', 'pe-actions');
     if (can('manage_roles')) row2.append(mk('🏷️ ' + t('roles'), () => { close(); dlgRoles(); }, 'sec'));
     if (can('manage_emojis')) row2.append(mk('😊 ' + t('emojis'), () => { close(); dlgEmojis(); }, 'sec'));
+    if (isAdm()) row2.append(
+      mk('👋 ' + LL('Boas-vindas', 'Welcome message'), () => { close(); dlgWelcome(); }, 'sec'),
+      mk('⭐ ' + LL('Níveis', 'Levels'), () => { close(); dlgLevels(); }, 'sec'));
+    if (feat.srv === s.id && feat.levels.on) row2.append(mk('🏆 ' + LL('Ranking', 'Leaderboard'), () => { close(); dlgRanking(); }, 'sec'));
     if (row2.children.length) w.append(row2);
     const link = location.origin + location.pathname + '?convite=' + s.invite_code;
     const li = fld(w, t('invite'), { readOnly: true }); li.value = link;
@@ -8529,12 +8870,13 @@ function dlgRoles() {
     const list = el('div'); list.style.cssText = 'display:grid;gap:8px';
     const head = el('strong', '', t('newRoleH'));
     const form = el('div', 'box');
-    const nameIn = fld(form, t('roleName'), { maxLength: 24 });
+    const nameIn = fld(form, t('roleName'), { maxLength: 20 });
+    const nameCnt = el('span', 'mut counter', '0/20'); form.append(nameCnt);
     const prev = el('span', 'gbadge', '—');
     let pendRole = null;
     const styleHost = el('div');
     const roleColor = () => (pendRole && pendRole.color) || '#99aab5';
-    const refreshPrev = () => { prev.textContent = cleanStr(nameIn.value, 24) || t('preview'); prev.style.setProperty('--c', roleColor()); NS.style(prev, pendRole, ''); };
+    const refreshPrev = () => { nameCnt.textContent = nameIn.value.length + '/20'; prev.textContent = cleanStr(nameIn.value, 24) || t('preview'); prev.style.setProperty('--c', roleColor()); NS.style(prev, pendRole, ''); };
     /* editor de estilo (fonte, cor e efeito), igual ao do perfil; a cor do cargo é a cor principal dele */
     const loadStyle = init => {
       pendRole = NS.clean(init || {});
@@ -8598,7 +8940,7 @@ function dlgRoles() {
     const setMode = (on, kind) => { hoistRow.classList.toggle('hidden', on); autoRow.classList.toggle('hidden', on); permBox.classList.toggle('hidden', on); ownerHint.classList.toggle('hidden', !on); if (on) ownerHint.textContent = baseHint(kind || 'owner'); };
     const acts = el('div', 'pe-actions');
     const okBtn = mk(t('createRole'), async e => {
-      const name = cleanStr(nameIn.value, 24);
+      const name = cleanStr(nameIn.value, 20);
       if (editing && editing.base) {                        // cargo base (dono/admin/membro): só nome, cor e estilo (nome vazio = padrão)
         const kind = editing.base, isO = kind === 'owner';
         e.target.disabled = true;
@@ -10305,6 +10647,242 @@ function cardExtras(p, box) {
         }, 'bad'));
       box.append(wrap);
     } }
+}
+/* =====================  NÍVEIS E BOAS-VINDAS (v40)  ===================== */
+let rt3 = null;
+const WEL_DEF = () => ({ on: false, channel: '', title: LL('Bem-vindo(a), {usuario}!', 'Welcome, {usuario}!'), message: LL('Você é o membro nº {numero} de {servidor}. 🎉', 'You are member #{numero} of {servidor}. 🎉'), color: '#6c7cff', image: '', imagePos: 'bottom', avatar: true });
+const LVL_DEF = () => ({ on: false, chat: true, voice: true, company: true, chatChannels: [], voiceChannels: [], announce: true, announceChannel: '', message: LL('{usuario} subiu para o nível {nivel}! 🎉', '{usuario} reached level {nivel}! 🎉') });
+let feat = { srv: null, missing: false, welcome: WEL_DEF(), levels: LVL_DEF(), xp: new Map() };
+const needV40 = () => LL('Falta rodar a migração SQL v40 no Supabase (arquivo migracao_v40_niveis_boasvindas.sql).', 'The v40 SQL migration still needs to be run in Supabase (migracao_v40_niveis_boasvindas.sql).');
+const noV40 = e => !!e && (missingFn(e) || e.code === '42P01' || e.code === 'PGRST205' || /server_features|server_events|member_xp|welcome-images/i.test(String(e.message || '')));
+const txt = (v, n, d) => typeof v === 'string' ? v.replace(/\r/g, '').replace(CTRL, '').slice(0, n) : d;
+const idList = a => (Array.isArray(a) ? a : []).filter(x => typeof x === 'string').slice(0, 100);
+const IMG_PATH = /^[0-9a-f-]{36}\/[A-Za-z0-9._-]{1,80}$/;
+function cleanWelcome(o) {
+  const d = WEL_DEF(); o = o && typeof o === 'object' ? o : {};
+  return { on: o.on === true, channel: txt(o.channel, 40, ''), title: txt(o.title, 80, d.title), message: txt(o.message, 500, d.message), color: okHex(o.color) || d.color,
+    image: IMG_PATH.test(o.image || '') ? o.image : '', imagePos: o.imagePos === 'background' ? 'background' : 'bottom', avatar: o.avatar !== false };
+}
+function cleanLevels(o) {
+  const d = LVL_DEF(); o = o && typeof o === 'object' ? o : {};
+  return { on: o.on === true, chat: o.chat !== false, voice: o.voice !== false, company: o.company !== false, chatChannels: idList(o.chatChannels), voiceChannels: idList(o.voiceChannels),
+    announce: o.announce !== false, announceChannel: txt(o.announceChannel, 40, ''), message: txt(o.message, 200, d.message) };
+}
+const levelCost = n => 5 * n * n + 50 * n + 100;
+function levelOf(xp) { let n = 0, rest = Math.max(0, +xp || 0); while (rest >= levelCost(n) && n < 500) { rest -= levelCost(n); n++; } return { level: n, into: rest, need: levelCost(n) }; }
+
+async function loadFeatures() {
+  const s = cur; if (!s) return;
+  try {
+    const { data, error } = await sb().from('server_features').select('welcome,levels').eq('server_id', s.id).maybeSingle();
+    const next = { srv: s.id, missing: !!(error && noV40(error)), welcome: cleanWelcome(data && data.welcome), levels: cleanLevels(data && data.levels), xp: new Map() };
+    if (!error && next.levels.on) {
+      const r = await sb().from('member_xp').select('user_id,xp').eq('server_id', s.id).order('xp', { ascending: false }).limit(1000);
+      (r.data || []).forEach(x => next.xp.set(x.user_id, +x.xp || 0));
+    }
+    if (cur !== s && (!cur || cur.id !== s.id)) return;
+    const changed = feat.srv !== next.srv || feat.levels.on !== next.levels.on || JSON.stringify([...feat.xp]) !== JSON.stringify([...next.xp]);
+    feat = next;
+    if (changed && mem.length) renderMembers();
+  } catch (e) { console.warn(e); }
+}
+function levelChip(u) {
+  if (!cur || feat.srv !== cur.id || !feat.levels.on) return null;
+  const xp = feat.xp.get(u) || 0, L = levelOf(xp);
+  const c = el('small', 'lvl-chip', LL('Nível ', 'Level ') + L.level);
+  c.title = L.into + ' / ' + L.need + ' XP';
+  return c;
+}
+
+/* ----- cartões no chat (boas-vindas e subiu de nível) ----- */
+const fill = (text, v) => String(text || '').replace(/\{(usuario|user|servidor|server|numero|count|nivel|level)\}/gi, (m, k) => {
+  k = k.toLowerCase();
+  const x = (k === 'usuario' || k === 'user') ? v.name : (k === 'servidor' || k === 'server') ? v.server : (k === 'numero' || k === 'count') ? v.count : v.level;
+  return x == null ? '' : String(x);
+});
+function welcomeCard(data, imgOverride) {
+  const w = cleanWelcome(data), v = { name: cleanStr(data.name, 24) || '?', server: cleanStr(data.server, 32), count: +data.count || 1 };
+  const url = imgOverride !== undefined ? imgOverride : (w.image ? A().imgUrl('welcome-images', w.image) : null);
+  const card = el('div', 'wel-card' + (url && w.imagePos === 'background' ? ' bg' : ''));
+  card.style.setProperty('--c', w.color);
+  const pic = () => { const i = new Image(); i.className = 'wel-img'; i.alt = ''; i.referrerPolicy = 'no-referrer'; i.onerror = () => { i.remove(); card.classList.remove('bg'); }; i.src = url; return i; };
+  if (url && w.imagePos === 'background') card.append(pic());
+  const body = el('div', 'wel-body');
+  if (w.avatar) body.append(A().avatar({ display_name: v.name, avatar_path: IMG_PATH.test(data.avatar_path || '') ? data.avatar_path : null }, 56));
+  const tx = el('div', 'wel-tx');
+  if (w.title) tx.append(el('b', '', fill(w.title, v)));
+  if (w.message) tx.append(el('span', '', fill(w.message, v)));
+  body.append(tx); card.append(body);
+  if (url && w.imagePos !== 'background') card.append(pic());
+  return card;
+}
+function levelCard(data) {
+  const v = { name: cleanStr(data.name, 24) || '?', server: cur ? cur.name : '', level: +data.level || 1 };
+  const card = el('div', 'lvl-card');
+  card.append(A().avatar({ display_name: v.name, avatar_path: IMG_PATH.test(data.avatar_path || '') ? data.avatar_path : null }, 34),
+    el('span', '', fill(txt(data.message, 200, '') || LVL_DEF().message, v)));
+  return card;
+}
+function addEvent(r) {
+  if (!r || !chan || r.channel_id !== chan.id || document.getElementById('ev' + r.id)) return;
+  const box = $('svMsgs'), near = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+  const d = el('div', 'sysev'); d.id = 'ev' + r.id; const ts = Date.parse(r.created_at) || Date.now(); d.dataset.ts = String(ts);
+  const data = r.data && typeof r.data === 'object' ? r.data : {};
+  d.append(r.kind === 'welcome' ? welcomeCard(data) : levelCard(data), el('small', 'mut', new Date(ts).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })));
+  const after = [...box.children].find(n => (+n.dataset.ts || 0) > ts);
+  box.insertBefore(d, after || null);
+  regroup();
+  if (near) { box.scrollTop = box.scrollHeight; d.querySelectorAll('img').forEach(i => i.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < i.height + 90) box.scrollTop = box.scrollHeight; })); }
+}
+async function loadEvents(c, truncated) {
+  try {
+    const { data, error } = await sb().from('server_events').select('id,channel_id,user_id,kind,data,created_at').eq('channel_id', c.id).order('created_at', { ascending: false }).limit(30);
+    if (error || chan !== c) return;
+    const first = $('svMsgs').querySelector('.msg'), min = truncated && first ? +first.dataset.ts : 0;   // não mostra aviso mais antigo que o histórico carregado
+    (data || []).reverse().filter(r => Date.parse(r.created_at) >= min).forEach(addEvent);
+  } catch (e) { console.warn(e); }
+}
+function subscribeEvents(id) {
+  rt3 = sb().channel('srvev:' + id)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'server_events', filter: 'server_id=eq.' + id }, p => { addEvent(p.new); if (p.new.kind === 'level') loadFeatures(); })
+    .subscribe();
+}
+
+/* ----- XP em call: avisa o banco a cada 30s (ele só conta 1 vez por minuto) ----- */
+setInterval(() => {
+  if (!uid || !voiceCh || $('room').classList.contains('hidden')) return;
+  try { sb().rpc('ns_voice_xp', { p_channel: voiceCh, p_company: people.size > 0 }).then(() => {}, () => {}); } catch (e) {}
+}, 30000);
+
+/* ----- janelas de configuração ----- */
+function selectFld(w, label, options, value) {
+  const l = el('label'), s = el('select');
+  options.forEach(([v, x]) => { const o = el('option', '', x); o.value = v; s.append(o); });
+  s.value = value; if (s.selectedIndex < 0) s.selectedIndex = 0;
+  l.append(el('span', '', label), s); w.append(l); return s;
+}
+function areaFld(w, label, value, max) {
+  const l = el('label'), a = el('textarea'); a.maxLength = max; a.value = value;
+  l.append(el('span', '', label), a); w.append(l); return a;
+}
+async function saveFeatures(serverId, welcome, levels) {
+  const { error } = await sb().rpc('ns_set_server_features', { p_server: serverId, p_welcome: welcome, p_levels: levels });
+  if (error) { err(noV40(error) ? needV40() : error); return false; }
+  await loadFeatures(); renderMembers();
+  return true;
+}
+async function dlgWelcome() {
+  const s = cur; if (!s) return;
+  await loadFeatures(); if (cur !== s) return;
+  if (feat.missing) return err(needV40());
+  const cfg = { ...feat.welcome }, oldImage = cfg.image, texts = chans.filter(c => c.kind === 'text');
+  let file = null, fileUrl = '';
+  modal(LL('Mensagem de boas-vindas', 'Welcome message'), (w, close) => {
+    const on = chk(w, LL('Enviar mensagem quando alguém entrar no servidor', 'Send a message when someone joins'), cfg.on);
+    const ch = selectFld(w, LL('Canal onde a mensagem aparece', 'Channel for the message'), texts.map(c => [c.id, '# ' + c.name]), cfg.channel);
+    const ti = fld(w, LL('Título', 'Title'), { maxLength: 80 }); ti.value = cfg.title;
+    const ms = areaFld(w, LL('Mensagem', 'Message'), cfg.message, 500);
+    w.append(el('p', 'mut', LL('Use {usuario}, {servidor} e {numero} (quantos membros o servidor tem).', 'Use {usuario}, {servidor} and {numero} (member count).')));
+    const cl = el('label'), ci = el('input'); ci.type = 'color'; ci.className = 'colorin'; ci.value = cfg.color; cl.append(el('span', '', LL('Cor do cartão', 'Card color')), ci); w.append(cl);
+    const fi = el('input'); fi.type = 'file'; fi.hidden = true; fi.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    const pick = mk(LL('Escolher imagem ou GIF', 'Choose image or GIF'), () => fi.click(), 'sec');
+    const rm = mk(LL('Remover imagem', 'Remove image'), () => { file = null; cfg.image = ''; if (fileUrl) URL.revokeObjectURL(fileUrl); fileUrl = ''; paint(); }, 'sec');
+    const row = el('div', 'pe-actions'); row.append(pick, rm, fi); w.append(row, el('p', 'mut', LL('PNG, JPG, WebP ou GIF animado, até 5 MB.', 'PNG, JPG, WebP or animated GIF, up to 5 MB.')));
+    const pos = selectFld(w, LL('Posição da imagem', 'Image position'), [['bottom', LL('Embaixo do texto', 'Below the text')], ['background', LL('Fundo do cartão', 'Card background')]], cfg.imagePos);
+    const av = chk(w, LL('Mostrar a foto de quem entrou', 'Show the new member’s photo'), cfg.avatar);
+    w.append(el('strong', '', LL('Prévia', 'Preview')));
+    const prev = el('div'); w.append(prev);
+    const read = () => { cfg.on = on.checked; cfg.channel = ch.value; cfg.title = ti.value; cfg.message = ms.value; cfg.color = ci.value; cfg.imagePos = pos.value; cfg.avatar = av.checked; };
+    function paint() {
+      read();
+      const me = A().myProfile() || {};
+      const url = fileUrl || (cfg.image ? A().imgUrl('welcome-images', cfg.image) : null);
+      prev.textContent = ''; prev.append(welcomeCard({ ...cfg, name: me.display_name || 'Pessoa', avatar_path: me.avatar_path, server: s.name, count: mem.length + 1 }, url));
+      rm.classList.toggle('hidden', !url); pos.parentElement.classList.toggle('hidden', !url);
+    }
+    [ti, ms, ci].forEach(n => n.addEventListener('input', paint));
+    [on, ch, pos, av].forEach(n => n.addEventListener('change', paint));
+    fi.onchange = async () => {
+      const f = fi.files[0]; fi.value = ''; if (!f) return;
+      if (f.size > 5242880) return err(LL('A imagem passa de 5 MB.', 'The image is over 5 MB.'));
+      const ty = await A().sniff(f); if (!ty) return err(t('badImg'));
+      if (fileUrl) URL.revokeObjectURL(fileUrl);
+      file = { f, ty }; fileUrl = URL.createObjectURL(f); paint();
+    };
+    const save = mk(t('saveChanges'), async () => {
+      read();
+      if (cfg.on && !cfg.channel) return err(LL('Crie um canal de texto primeiro.', 'Create a text channel first.'));
+      save.disabled = true;
+      try {
+        let path = cfg.image;
+        if (file) {
+          path = s.id + '/' + Date.now() + '-' + rndHex(4) + '.' + file.ty.ext;
+          const up = await sb().storage.from('welcome-images').upload(path, file.f, { contentType: file.ty.mime, cacheControl: '31536000', upsert: false });
+          if (up.error) return err(noV40(up.error) ? needV40() : up.error);
+        }
+        if (!(await saveFeatures(s.id, cleanWelcome({ ...cfg, image: path }), feat.levels))) { if (file) sb().storage.from('welcome-images').remove([path]); return; }
+        if (oldImage && oldImage !== path) sb().storage.from('welcome-images').remove([oldImage]);
+        close();
+      } finally { save.disabled = false; }
+    });
+    w.append(save);
+    w.parentElement.addEventListener('close', () => { if (fileUrl) URL.revokeObjectURL(fileUrl); });
+    paint();
+  });
+}
+async function dlgLevels() {
+  const s = cur; if (!s) return;
+  await loadFeatures(); if (cur !== s) return;
+  if (feat.missing) return err(needV40());
+  const cfg = feat.levels, texts = chans.filter(c => c.kind === 'text'), voices = chans.filter(c => c.kind === 'voice');
+  modal(LL('Sistema de níveis', 'Level system'), (w, close) => {
+    const on = chk(w, LL('Ativar níveis neste servidor', 'Enable levels in this server'), cfg.on);
+    const pickList = (title, list, selected, prefix) => {
+      const box = el('div', 'permbox'), all = [];
+      box.append(el('strong', '', title));
+      const every = chk(box, LL('Todos os canais', 'All channels'), !selected.length);
+      list.forEach(c => { const i = chk(box, prefix + c.name, selected.includes(c.id)); all.push([c.id, i]); });
+      const sync = () => all.forEach(([, i]) => i.parentElement.classList.toggle('hidden', every.checked));
+      every.onchange = sync; sync();
+      return { box, get: () => every.checked ? [] : all.filter(([, i]) => i.checked).map(([id]) => id), none: () => !every.checked && !all.some(([, i]) => i.checked) };
+    };
+    const chat = chk(w, LL('Ganhar XP conversando (15 a 25 XP, no máximo 1 vez por minuto)', 'Earn XP by chatting (15–25 XP, at most once a minute)'), cfg.chat);
+    const cl = pickList(LL('Canais de texto que dão XP', 'Text channels that give XP'), texts, cfg.chatChannels, '# '); w.append(cl.box);
+    const voice = chk(w, LL('Ganhar XP ficando em call (10 XP por minuto)', 'Earn XP by staying in a call (10 XP a minute)'), cfg.voice);
+    const vl = pickList(LL('Canais de voz que dão XP', 'Voice channels that give XP'), voices, cfg.voiceChannels, '🔊 '); w.append(vl.box);
+    const company = chk(w, LL('Só dar XP de call se tiver mais alguém junto', 'Only give call XP when someone else is there'), cfg.company);
+    const ann = chk(w, LL('Avisar quando alguém subir de nível', 'Announce level ups'), cfg.announce);
+    const ac = selectFld(w, LL('Onde avisar', 'Where to announce'), [['', LL('No canal onde a pessoa está conversando', 'In the channel where the person is chatting')]].concat(texts.map(c => [c.id, '# ' + c.name])), cfg.announceChannel);
+    const ms = areaFld(w, LL('Texto do aviso', 'Announcement text'), cfg.message, 200);
+    w.append(el('p', 'mut', LL('Use {usuario}, {nivel} e {servidor}. Quem sobe de nível pela call é avisado no primeiro canal de texto, se você não escolher um.', 'Use {usuario}, {nivel} and {servidor}. Level ups earned in calls go to the first text channel unless you choose one.')));
+    const sync = () => {
+      cl.box.classList.toggle('hidden', !chat.checked);
+      vl.box.classList.toggle('hidden', !voice.checked); company.parentElement.classList.toggle('hidden', !voice.checked);
+      ac.parentElement.classList.toggle('hidden', !ann.checked); ms.parentElement.classList.toggle('hidden', !ann.checked);
+    };
+    [chat, voice, ann].forEach(n => n.addEventListener('change', sync)); sync();
+    const save = mk(t('saveChanges'), async () => {
+      if ((chat.checked && cl.none()) || (voice.checked && vl.none())) return err(LL('Escolha pelo menos um canal (ou marque "Todos os canais").', 'Choose at least one channel (or tick "All channels").'));
+      save.disabled = true;
+      const ok = await saveFeatures(s.id, feat.welcome, cleanLevels({ on: on.checked, chat: chat.checked, voice: voice.checked, company: company.checked, chatChannels: cl.get(), voiceChannels: vl.get(), announce: ann.checked, announceChannel: ac.value, message: ms.value }));
+      save.disabled = false; if (ok) close();
+    });
+    w.append(save);
+  });
+}
+async function dlgRanking() {
+  const s = cur; if (!s) return;
+  await loadFeatures(); if (cur !== s) return;
+  modal(LL('Ranking de níveis', 'Level leaderboard'), w => {
+    const list = mem.filter(m => feat.xp.get(m.user_id) > 0).sort((a, b) => feat.xp.get(b.user_id) - feat.xp.get(a.user_id)).slice(0, 50);
+    if (!list.length) w.append(el('p', 'mut', LL('Ninguém ganhou XP ainda.', 'Nobody has earned XP yet.')));
+    list.forEach((m, i) => {
+      const L = levelOf(feat.xp.get(m.user_id)), r = el('div', 'rank-row'), col = el('div', 'rank-col'), nm = el('b', '', m.display_name), bar = el('progress');
+      paintName(nm, m.user_id, m.username); bar.max = L.need; bar.value = L.into;
+      col.append(nm, bar, el('small', 'mut', LL('Nível ', 'Level ') + L.level + ' · ' + L.into + ' / ' + L.need + ' XP'));
+      r.append(el('span', 'rank-pos', (i + 1) + 'º'), A().avatar(m, 36), col); w.append(r);
+    });
+  });
 }
 return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voiceRank, voiceMyRank, voiceSig };
 })();
