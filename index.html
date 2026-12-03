@@ -8548,6 +8548,16 @@ function vpSync(e) {
       seen.add(p.uid); list.push({ uid: p.uid, u: typeof p.u === 'string' ? p.u.slice(0, 20) : '', ch: p.ch, ts: +p.ts || 0, since: +p.since || +p.ts || 0 });
     }));
   } catch (x) {}
+  {   // o 'since' pode ser reenviado como "agora" (reafirmação de presença / cliente antigo) e zerava o contador: mantém o mais antigo já visto de cada pessoa neste canal
+    const f0 = e.first0 || (e.first0 = new Map()), live = new Set(), nowT = Date.now();
+    list.forEach(x => {
+      const k = x.uid + '|' + x.ch; live.add(k);
+      let s0 = x.since > 0 && x.since <= nowT + 5000 ? x.since : nowT;
+      const old = f0.get(k); if (old && old < s0) s0 = old;
+      f0.set(k, s0); x.since = s0;
+    });
+    [...f0.keys()].forEach(k => { if (!live.has(k)) f0.delete(k); });
+  }
   list.sort((x, y) => (x.ts - y.ts) || (x.uid < y.uid ? -1 : x.uid > y.uid ? 1 : 0));   // ordem fixa: quem entrou primeiro fica em cima (antes variava a cada atualização)
   e.roster = list;
   if (cur && cur.id === e.id) renderChans();
@@ -8584,14 +8594,35 @@ function vrow(r) {
   d.onclick = open; d.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
   return d;
 }
+function roomPeersInto(list, c) {
+  try {
+    if (!voiceCh || String(voiceCh) !== String(c.id) || vsrv !== cur.id || $('room').classList.contains('hidden')) return;
+    const have = new Set(list.map(x => x.uid)), nowT = Date.now(), pn = performance.now();
+    people.forEach(pp => {
+      const un = pp && pp.prof && pp.prof.username; if (!un) return;
+      const m = mem.find(x => x.username === un); if (!m || have.has(m.user_id)) return;
+      have.add(m.user_id);
+      const since = pp.since ? nowT - Math.max(0, pn - pp.since) : nowT;
+      list.push({ uid: m.user_id, u: un, ch: c.id, ts: since, since });
+    });
+  } catch (x) {}
+}
+let rpSig = '';
+setInterval(() => {   // a sala (WebRTC) mudou: atualiza a lista de voz do servidor
+  try {
+    const sig = voiceCh && !$('room').classList.contains('hidden') ? [...people.values()].map(q => (q.prof && q.prof.username) || '').join(',') : '';
+    if (sig !== rpSig) { rpSig = sig; if (cur && vsrv === cur.id) renderChans(); }
+  } catch (x) {}
+}, 1500);
 function withRoster(r, c) {
   if (c.kind !== 'voice' || !cur) return r;
   const ve = vpMap.get(cur.id), list = ve ? ve.roster.filter(x => x.ch === c.id) : [];
+  roomPeersInto(list, c);   // quem está na sala comigo mas não chegou pela presença do servidor também aparece
   if (!list.length) return r;
   const f = document.createDocumentFragment(), box = el('div', 'vroster');
   list.forEach(x => box.append(vrow(x)));
   { const t0 = Math.min(...list.map(x => x.since || Date.now())), clk = el('span', 'vclk'); clk.dataset.t0 = String(t0); clk.textContent = '⏱ ' + fmtDur(Date.now() - t0); clk.title = LL('Há quanto tempo a call está ativa', 'How long the call has been active');
-    const nm = r.querySelector('.cname'); if (nm) nm.before(clk); }
+    const nm = r.querySelector('.cname'); if (nm) nm.after(clk); }
   f.append(r, box);
   return f;
 }
@@ -11470,8 +11501,8 @@ return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voice
   #boardPanel .bp-f label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #boardPanel .bp-f input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: 0 0 auto; }
 
-  /* tempo da call na frente do nome do canal de voz */
-  .cbtn .vclk { display: inline-block; margin-right: 6px; font-size: .72rem; font-weight: 600; opacity: .85; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* tempo da call logo depois do nome do canal de voz */
+  .cbtn .vclk { display: inline-block; margin-left: 6px; font-size: .72rem; font-weight: 600; opacity: .85; white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* cursor personalizado (perfil) */
   #pfCursor { display: grid; gap: 8px; margin: 12px 0; }
   #pfCursor .pcur-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
