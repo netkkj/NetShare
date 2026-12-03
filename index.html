@@ -535,6 +535,7 @@
       <select id="outMode" data-i18n-title="outTitle" style="vertical-align:middle">
       <option value="phone" data-i18n="outPhone"></option><option value="speaker" data-i18n="outSpeaker"></option><option value="pc" data-i18n="outPc" selected></option></select></div>
     <button id="btnSfx" class="sec" type="button"></button>
+    <button id="btnBoard" class="sec" type="button" aria-haspopup="dialog" aria-expanded="false">🎵</button>
     <span class="sp"></span>
     <button id="btnLeave" class="sec" data-i18n="btnLeave"></button>
   </div>
@@ -1510,6 +1511,8 @@ async function onData(c, d) {
     resendTo(id);
   } else if (d.t === 'kicked') {
     if (!roomIsVoice && id === own.id) kickOut(d.ban ? 'banned' : 'kicked');
+  } else if (d.t === 'sfx') {
+    if (window.NSBoard) NSBoard.onRemote(id, d);   // efeito sonoro tocado por alguém da call
   }
 }
 
@@ -2508,7 +2511,8 @@ function leaveRoom() {
     }
     NSFx.hush(1500);
   } catch (e) {}
-  callT0 = 0; sessT0 = 0;
+  callT0 = 0; sessT0 = 0; window.__roomSid = null;
+  try { if (window.NSBoard) NSBoard.close(); } catch (e) {}
   stopShare();
   micStop(); selfDeaf = false; modMap.clear(); dcMap.clear(); prevMyMod = { m: 0, d: 0 };
   leaving = true;
@@ -4324,6 +4328,7 @@ window.Acc = (() => {
   const PLATS = {
     youtube:   { n: 'YouTube',     c: '#ff4d4d', u: h => 'https://www.youtube.com/@' + h },
     tiktok:    { n: 'TikTok',      c: '#25f4ee', u: h => 'https://www.tiktok.com/@' + h },
+    gunslol:   { n: 'guns.lol',    c: '#ff6b2b', u: h => 'https://guns.lol/' + h },
     instagram: { n: 'Instagram',   c: '#e1306c', u: h => 'https://www.instagram.com/' + h },
     x:         { n: 'X (Twitter)', c: '#e7e9ea', u: h => 'https://x.com/' + h },
     twitch:    { n: 'Twitch',      c: '#9146ff', u: h => 'https://www.twitch.tv/' + h },
@@ -4331,7 +4336,6 @@ window.Acc = (() => {
     spotify:   { n: 'Spotify',     c: '#1ed760', u: h => 'https://open.spotify.com/user/' + h },
     steam:     { n: 'Steam',       c: '#66c0f4', u: h => 'https://steamcommunity.com/id/' + h },
     reddit:    { n: 'Reddit',      c: '#ff7a45', u: h => 'https://www.reddit.com/user/' + h },
-    gunslol:   { n: 'guns.lol',    c: '#ff6b2b', u: h => 'https://guns.lol/' + h },
     discord:   { n: 'Discord',     c: '#7289da', u: null }
   };
   const CONN_RE = /^[A-Za-z0-9._-]{1,40}$/;
@@ -7356,7 +7360,7 @@ function renderChansNow() {
     const cb = mk('', () => pickChan(c), 'cbtn');
     if (c.icon) cb.append(emoNode(c.icon)); else cb.append(k === 'text' ? '#' : '🔊');
     cb.append(' ');
-    const nmS = el('span', '', c.name); NS.style(nmS, nsOfChan(c), ''); cb.append(nmS);
+    const nmS = el('span', 'cname', c.name); NS.style(nmS, nsOfChan(c), ''); cb.append(nmS);
     if (k === 'voice' && c.user_limit > 0) { const lm = el('span', 'mut', ' 👥' + c.user_limit); lm.style.fontSize = '.72rem'; cb.append(lm); }
     const mark = (txt, title) => { const m = el('span', 'mut', ' ' + txt); m.style.fontSize = '.72rem'; m.title = title; cb.append(m); };
     if (c.is_private) mark('🔒', en0 ? 'Private' : 'Privado');
@@ -8586,12 +8590,13 @@ function withRoster(r, c) {
   if (!list.length) return r;
   const f = document.createDocumentFragment(), box = el('div', 'vroster');
   list.forEach(x => box.append(vrow(x)));
-  { const t0 = Math.min(...list.map(x => x.since || Date.now())), clk = el('div', 'vclock mut'); clk.dataset.t0 = String(t0); clk.textContent = '⏱ ' + LL('ativa há ', 'active for ') + fmtDur(Date.now() - t0); clk.title = LL('Há quanto tempo a call está ativa', 'How long the call has been active'); box.append(clk); }
+  { const t0 = Math.min(...list.map(x => x.since || Date.now())), clk = el('span', 'vclk'); clk.dataset.t0 = String(t0); clk.textContent = '⏱ ' + fmtDur(Date.now() - t0); clk.title = LL('Há quanto tempo a call está ativa', 'How long the call has been active');
+    const nm = r.querySelector('.cname'); if (nm) nm.before(clk); }
   f.append(r, box);
   return f;
 }
 
-setInterval(() => { const now = Date.now(); document.querySelectorAll('.vclock').forEach(n => { const t0 = +n.dataset.t0; if (t0) n.textContent = '⏱ ' + LL('ativa há ', 'active for ') + fmtDur(now - t0); }); }, 1000);
+setInterval(() => { const now = Date.now(); document.querySelectorAll('.vclk').forEach(n => { const t0 = +n.dataset.t0; if (t0) n.textContent = '⏱ ' + fmtDur(now - t0); }); }, 1000);
 
 /* ----- desconectar da call pelo perfil (funciona mesmo de fora da call) ----- */
 async function voiceDisconnect(m, minutes) {
@@ -8660,6 +8665,7 @@ async function joinVoice(c) {
   $('inRoom').value = 'v' + c.id.replace(/-/g, '').slice(0, 20);
   $('inPass').value = data.voice_key;                   // só membros leem esta chave
   window.__roomParts = { sid: cur.id, cid: c.id, ch: c.name, icon: c.icon || '', srv: cur.name };
+  window.__roomSid = cur.id;                            // os sons personalizados da call são desse servidor
   window.__roomLabel = roomLabelOf(window.__roomParts);
   window.__roomNs = 'v';                                // entra no espaço de nome de voz (separado das salas avulsas)
   $('btnJoin').click();
@@ -9052,7 +9058,7 @@ function dlgSettings() {
     } else if (s.description) w.append(el('p', 'pc-bio', s.description));
     const row2 = el('div', 'pe-actions');
     if (can('manage_roles')) row2.append(mk('🏷️ ' + t('roles'), () => { close(); dlgRoles(); }, 'sec'));
-    if (can('manage_emojis')) row2.append(mk('😊 ' + t('emojis'), () => { close(); dlgEmojis(); }, 'sec'));
+    if (can('manage_emojis')) row2.append(mk('😊 ' + t('emojis'), () => { close(); dlgEmojis(); }, 'sec'), mk('🔊 ' + LL('Sons', 'Sounds'), () => { close(); dlgSounds(); }, 'sec'));
     if (isAdm()) row2.append(
       mk('👋 ' + LL('Boas-vindas', 'Welcome message'), () => { close(); dlgWelcome(); }, 'sec'),
       mk('⭐ ' + LL('Níveis', 'Levels'), () => { close(); dlgLevels(); }, 'sec'));
@@ -9414,6 +9420,94 @@ function dlgEmojis() {
     });
     box.append(pr, add, file);
     w.append(grid, box); draw();
+  }, true);
+}
+
+/* ----- efeitos sonoros do servidor (soundboard da call; migração v42) ----- */
+const SND_PATH = /^[0-9a-f-]{36}\/[A-Za-z0-9._-]{1,80}$/, SND_UUID = /^[0-9a-f-]{36}$/;
+let sndCache = { sid: null, list: [], t: 0, err: null };
+async function soundsFor(sid, force) {
+  sid = String(sid || ''); if (!SND_UUID.test(sid)) return [];
+  if (!force && sndCache.sid === sid && Date.now() - sndCache.t < 30000) return sndCache.list;
+  let rows = [], er = null;
+  try { const r = await sb().from('server_sounds').select('id,name,path').eq('server_id', sid).order('name'); if (r.error) er = r.error; else rows = r.data || []; } catch (e) { er = e; }
+  sndCache = { sid, t: Date.now(), err: er, list: rows.filter(r => r && SND_UUID.test(String(r.id)) && SND_PATH.test(String(r.path || ''))).map(r => ({ id: String(r.id), name: cleanStr(r.name, 24), path: r.path })).filter(r => r.name).slice(0, 60) };
+  return sndCache.list;
+}
+const soundUrl = path => A().imgUrl('server-sounds', path);
+const canSounds = sid => !!cur && !!sid && cur.id === sid && can('manage_emojis');
+const sniffAudio = async f => {
+  const b = new Uint8Array(await f.slice(0, 16).arrayBuffer()), str = (a, n) => String.fromCharCode(...b.slice(a, a + n));
+  if (str(0, 4) === 'OggS') return { ext: 'ogg', mime: 'audio/ogg' };
+  if (str(0, 4) === 'RIFF' && str(8, 4) === 'WAVE') return { ext: 'wav', mime: 'audio/wav' };
+  if (str(0, 3) === 'ID3' || (b[0] === 0xFF && (b[1] & 0xE0) === 0xE0)) return { ext: 'mp3', mime: 'audio/mpeg' };
+  if (str(4, 4) === 'ftyp') return { ext: 'm4a', mime: 'audio/mp4' };
+  if (b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3) return { ext: 'webm', mime: 'audio/webm' };
+  return null;
+};
+const audioDur = f => new Promise(res => {
+  const u = URL.createObjectURL(f), a = new Audio(); let done = false;
+  const fin = v => { if (done) return; done = true; try { URL.revokeObjectURL(u); } catch (e) {} res(v); };
+  a.preload = 'metadata'; a.onloadedmetadata = () => fin(a.duration); a.onerror = () => fin(NaN); setTimeout(() => fin(NaN), 6000); a.src = u;
+});
+function dlgSounds() {
+  const s = cur;
+  const need = LL('Falta rodar a migração SQL v42 no Supabase (arquivo migracao_v42_efeitos_sonoros.sql).', 'The v42 SQL migration still needs to be run in Supabase (file migracao_v42_efeitos_sonoros.sql).');
+  const fail = e => { const m = String((e && e.message) || e || ''); err(/ns_add_sound|ns_delete_sound|server_sounds|server-sounds|bucket|schema cache|could not find|not found/i.test(m) ? need : m); };
+  modal('🔊 ' + LL('Efeitos sonoros do servidor', 'Server sound effects'), (w, close) => {
+    w.append(el('p', 'mut', LL('Sons curtos (até 8 segundos e 800 KB) que qualquer pessoa na call do servidor pode tocar para todos pelo botão 🎵. Formatos: MP3, OGG, WAV, M4A ou WEBM. Até 24 sons.', 'Short sounds (up to 8 seconds and 800 KB) that anyone in the server call can play for everyone with the 🎵 button. Formats: MP3, OGG, WAV, M4A or WEBM. Up to 24 sounds.')));
+    const grid = el('div'); grid.style.cssText = 'display:grid;gap:8px';
+    const draw = async force => {
+      grid.textContent = '';
+      const list = await soundsFor(s.id, force);
+      if (sndCache.err) { grid.append(el('p', 'mut', need)); return; }
+      if (!list.length) grid.append(el('p', 'mut', LL('Nenhum som ainda.', 'No sounds yet.')));
+      list.forEach(x => {
+        const row = el('div', 'lrow'), g = el('div', 'grow');
+        g.append(el('b', '', x.name));
+        const pv = mk('▶', () => { const u = soundUrl(x.path); if (!u) return; try { const a = new Audio(u); a.volume = .8; a.play().catch(() => {}); setTimeout(() => { try { a.pause(); } catch (e) {} }, 9000); } catch (e) {} }, 'sec');
+        pv.title = LL('Ouvir', 'Play');
+        row.append(el('span', '', '🔊'), g, pv, mk(t('del'), async () => {
+          if (!confirm(LL('Apagar o som "' + x.name + '"?', 'Delete the sound "' + x.name + '"?'))) return;
+          const { data, error } = await sb().rpc('ns_delete_sound', { p_id: x.id }); if (error) return fail(error);
+          if (typeof data === 'string' && data) sb().storage.from('server-sounds').remove([data]);
+          await draw(true);
+        }, 'bad'));
+        grid.append(row);
+      });
+    };
+    const box = el('div', 'box');
+    const nameIn = fld(box, LL('Nome do som', 'Sound name'), { maxLength: 24, placeholder: LL('ex.: Buzina', 'e.g. Airhorn') });
+    const file = el('input'); file.type = 'file'; file.hidden = true; file.accept = 'audio/mpeg,audio/ogg,audio/wav,audio/mp4,audio/webm,.mp3,.ogg,.wav,.m4a,.webm';
+    const info = el('span', 'mut', ''); let chosen = null;
+    file.onchange = async () => {
+      const f = file.files[0]; file.value = ''; if (!f) return;
+      if (f.size > 819200) return err(LL('O arquivo passa de 800 KB.', 'The file is over 800 KB.'));
+      const ty = await sniffAudio(f); if (!ty) return err(LL('Esse arquivo não é um áudio aceito (MP3, OGG, WAV, M4A ou WEBM).', 'That file is not an accepted audio (MP3, OGG, WAV, M4A or WEBM).'));
+      const d = await audioDur(f);
+      if (!isFinite(d)) return err(LL('Não consegui ler a duração desse áudio.', 'Could not read the length of that audio.'));
+      if (d > 8.05) return err(LL('O som passa de 8 segundos.', 'The sound is longer than 8 seconds.'));
+      chosen = { f, ty }; info.textContent = f.name + ' · ' + d.toFixed(1) + 's';
+      if (!nameIn.value) nameIn.value = cleanStr(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '), 24);
+    };
+    const pr = el('div', 'pe-actions'); pr.style.alignItems = 'center';
+    pr.append(mk(LL('Escolher áudio', 'Choose audio'), () => file.click(), 'sec'), info);
+    const add = mk(LL('Adicionar som', 'Add sound'), async e => {
+      const name = cleanStr(nameIn.value, 24).trim();
+      if (name.length < 2) return err(LL('Dê um nome ao som (2 a 24 letras).', 'Give the sound a name (2 to 24 characters).'));
+      if (!chosen) return err(LL('Escolha um arquivo de áudio.', 'Choose an audio file.'));
+      e.target.disabled = true;
+      const path = s.id + '/' + Date.now() + '-' + rndHex(4) + '.' + chosen.ty.ext;
+      const up = await sb().storage.from('server-sounds').upload(path, chosen.f, { contentType: chosen.ty.mime, cacheControl: '31536000', upsert: false });
+      if (up.error) { e.target.disabled = false; return fail(up.error); }
+      const { error } = await sb().rpc('ns_add_sound', { p_server: s.id, p_name: name, p_path: path });
+      e.target.disabled = false;
+      if (error) { sb().storage.from('server-sounds').remove([path]); return fail(error); }
+      chosen = null; info.textContent = ''; nameIn.value = '';
+      await draw(true);
+    });
+    box.append(pr, add, file);
+    w.append(grid, box); draw(true);
   }, true);
 }
 
@@ -10095,7 +10189,7 @@ async function callJoin(r, label, w) {
   voiceJoin = true; callActive = r.id;
   $('inRoom').value = 'p' + r.id.replace(/-/g, '').slice(0, 20);
   $('inPass').value = r.room_key;
-  window.__roomLabel = '📞 ' + label; window.__roomNs = 'v';
+  window.__roomLabel = '📞 ' + label; window.__roomNs = 'v'; window.__roomSid = null;
   $('btnJoin').click();
 }
 
@@ -10361,7 +10455,7 @@ async function grpJoin(g, c) {
   beat();
   $('inRoom').value = 'g' + c.id.replace(/-/g, '').slice(0, 20);
   $('inPass').value = c.room_key;
-  window.__roomLabel = '👥 ' + grpTitle(g); window.__roomNs = 'v';
+  window.__roomLabel = '👥 ' + grpTitle(g); window.__roomNs = 'v'; window.__roomSid = null;
   $('btnJoin').click();
 }
 async function grpCallStart(g) {
@@ -11199,7 +11293,7 @@ async function dlgRanking() {
     });
   });
 }
-return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voiceRank, voiceMyRank, voiceSig };
+return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voiceRank, voiceMyRank, voiceSig, soundsFor, soundUrl, canSounds, openSounds: () => { if (cur) dlgSounds(); } };
 })();
 </script>
 
@@ -11335,6 +11429,331 @@ return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voice
   apply(w);
   const room = document.getElementById('room');
   new ResizeObserver(() => room.classList.toggle('narrow', room.clientWidth > 0 && room.clientWidth < 700 && innerWidth > 860)).observe(room);
+})();
+</script>
+<style id="ns-v42">
+  /* ---------- participantes da call: nome, tag e tempo na mesma linha (sem quebrar) ---------- */
+  #people .prow, #room #people .prow { flex-wrap: nowrap !important; align-items: center; min-width: 0; }
+  #people .prow .who { flex: 1 1 0; min-width: 0; }
+  #people .prow .nm, #people .prow .nm:has(> .ns-tag.aft) { min-width: 0; line-height: 1.4; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; overflow-wrap: normal !important; }
+  #people .prt, #room #people .prt { flex: 0 0 auto !important; flex-wrap: nowrap !important; justify-content: flex-end; white-space: nowrap; }
+  #people .ptime { margin-right: 0; min-width: 3.4ch; text-align: right; }
+  #room:not(.narrow) #people { grid-template-columns: minmax(0, 1fr); }
+  #people li { min-width: 0; }
+
+  /* ---------- campo de mensagem do servidor: nada cortado quando o chat é estreito ---------- */
+  #svForm.tight { flex-wrap: wrap; row-gap: 6px; }
+  #svForm.tight textarea { order: -1; flex: 1 1 100%; width: 100%; }
+  #svForm.tight > button { flex: 1 1 0; min-width: 44px; }
+  #svForm.tight > button[type="submit"] { flex: 2 1 0; }
+  #svForm textarea::placeholder { white-space: pre-line; }
+
+  /* ---------- soundboard (botão 🎵 da call) ---------- */
+  #btnBoard { flex: 0 0 auto; width: 44px; padding: 0 !important; font-size: 1.05rem; }
+  #btnBoard[aria-expanded="true"] { background: var(--surface-hover); }
+  @media (hover: none), (max-width: 860px) { #btnBoard { min-height: 44px; width: 46px; } }
+  #room.narrow #btnBoard { flex: none; }
+  #boardPanel { position: fixed; z-index: 85; width: min(360px, calc(100vw - 16px)); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 16px; background: var(--card-solid); box-shadow: var(--shadow); overflow: hidden; color: var(--fg); }
+  #boardPanel .bp-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  #boardPanel .bp-h button { min-height: 32px; min-width: 32px; padding: 0 8px; }
+  #boardPanel .bp-b { overflow-y: auto; min-height: 0; padding: 10px 12px; display: grid; gap: 12px; }
+  #boardPanel h4 { margin: 0 0 6px; font-size: .74rem; text-transform: uppercase; letter-spacing: .06em; color: var(--mut); }
+  #boardPanel .bp-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
+  #boardPanel .bp-s { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 54px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--fg); box-shadow: none; font-size: .78rem; line-height: 1.15; }
+  #boardPanel .bp-s .e { font-size: 1.35rem; line-height: 1; }
+  #boardPanel .bp-s .n { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #boardPanel .bp-s:hover:not(:disabled) { background: var(--surface-hover); transform: none; box-shadow: none; }
+  #boardPanel .bp-s.hit { border-color: var(--acc); background: rgba(108,124,255,.22); }
+  #boardPanel .bp-note { margin: 0; font-size: .82rem; color: var(--mut); }
+  #boardPanel .bp-f { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px solid var(--line); font-size: .8rem; }
+  #boardPanel .bp-f input[type="range"] { flex: 1 1 90px; min-width: 0; padding: 0; }
+  #boardPanel .bp-f label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  #boardPanel .bp-f input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: 0 0 auto; }
+
+  /* tempo da call na frente do nome do canal de voz */
+  .cbtn .vclk { display: inline-block; margin-right: 6px; font-size: .72rem; font-weight: 600; opacity: .85; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* cursor personalizado (perfil) */
+  #pfCursor { display: grid; gap: 8px; margin: 12px 0; }
+  #pfCursor .pcur-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #pfCursor .pcur-row select { width: auto; min-width: 0; }
+  #pfCursor .pcur-box { display: grid; place-items: center; min-height: 64px; border: 1px dashed var(--line); border-radius: 12px; background: rgba(4,8,20,.38); font-size: .82rem; color: var(--mut); }
+  #pfCursor img { width: 32px; height: 32px; object-fit: contain; image-rendering: auto; }
+</style>
+<script>
+/* =====================  v42: soundboard da call + ajuste do campo de mensagem  ===================== */
+window.NSBoard = (() => {
+  const $ = id => document.getElementById(id);
+  const tx = (pt, en, es) => NSFx.tx(pt, en, es);
+  const KV = 'ns-sb-vol', KO = 'ns-sb-on';
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+  const vol = () => { const v = parseFloat(lsGet(KV, '0.8')); return isNaN(v) ? .8 : Math.min(1, Math.max(0, v)); };
+  const hearing = () => lsGet(KO, '1') !== '0';
+  const level = () => { let m = 1; try { m = mvol() * Math.min(outGain(), 1.8); } catch (e) {} return vol() * m; };
+  const roomOpen = () => { const r = $('room'); return !!r && !r.classList.contains('hidden'); };
+  const roomSid = () => (roomOpen() && typeof window.__roomSid === 'string' && window.__roomSid) || null;
+
+  /* ---- sons padrão: sintetizados na hora (nenhum arquivo para baixar) ---- */
+  let ac = null, out = null, noiseBuf = null;
+  const ctx = () => {
+    if (!ac) {
+      try {
+        ac = new (window.AudioContext || window.webkitAudioContext)();
+        const g = ac.createGain(), lim = ac.createDynamicsCompressor();
+        lim.threshold.value = -10; lim.knee.value = 8; lim.ratio.value = 10; lim.attack.value = .003; lim.release.value = .15;
+        g.connect(lim); lim.connect(ac.destination); out = g;
+      } catch (e) { ac = null; return null; }
+    }
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    return ac;
+  };
+  function osc(c, o) {   // {type,f0,f1,t,dur,peak,att,vib,lp,bp:[f,q]}
+    const n = c.createOscillator(), g = c.createGain(), t0 = o.t, att = o.att == null ? .015 : o.att;
+    n.type = o.type || 'sine'; n.frequency.setValueAtTime(o.f0, t0);
+    if (o.f1 && o.f1 !== o.f0) n.frequency.exponentialRampToValueAtTime(o.f1, t0 + o.dur);
+    g.gain.setValueAtTime(.0001, t0); g.gain.exponentialRampToValueAtTime(o.peak, t0 + att); g.gain.exponentialRampToValueAtTime(.0001, t0 + att + o.dur);
+    let node = n;
+    if (o.lp) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.lp; node.connect(f); node = f; }
+    if (o.bp) { const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = o.bp[0]; f.Q.value = o.bp[1]; node.connect(f); node = f; }
+    node.connect(g); g.connect(out);
+    if (o.vib) { const l = c.createOscillator(), lg = c.createGain(); l.frequency.value = o.vib[0]; lg.gain.value = o.vib[1]; l.connect(lg); lg.connect(n.frequency); l.start(t0); l.stop(t0 + att + o.dur + .05); }
+    n.start(t0); n.stop(t0 + att + o.dur + .05);
+  }
+  function noise(c, o) {   // {t,dur,peak,type,f0,f1,q,att}
+    if (!noiseBuf) { noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t0 = o.t, att = o.att == null ? .005 : o.att;
+    s.buffer = noiseBuf; s.loop = true; f.type = o.type || 'bandpass'; f.Q.value = o.q || 1; f.frequency.setValueAtTime(o.f0, t0);
+    if (o.f1 && o.f1 !== o.f0) f.frequency.exponentialRampToValueAtTime(o.f1, t0 + (o.sweep || o.dur));
+    if (o.f2) f.frequency.exponentialRampToValueAtTime(o.f2, t0 + o.dur);
+    g.gain.setValueAtTime(.0001, t0); g.gain.exponentialRampToValueAtTime(o.peak, t0 + att); g.gain.exponentialRampToValueAtTime(.0001, t0 + att + o.dur);
+    s.connect(f); f.connect(g); g.connect(out); s.start(t0); s.stop(t0 + att + o.dur + .05);
+  }
+  const BUILTIN = [
+    { id: 'airhorn', e: '📯', pt: 'Buzina', en: 'Airhorn', es: 'Bocina', fn: (c, t) => { [466, 587, 698].forEach(f => osc(c, { type: 'sawtooth', f0: f, t, dur: .85, peak: .16, att: .03, lp: 2600, vib: [7, 6] })); } },
+    { id: 'clap', e: '👏', pt: 'Palmas', en: 'Applause', es: 'Aplausos', fn: (c, t) => { for (let i = 0; i < 14; i++) noise(c, { t: t + i * .07 + Math.random() * .04, dur: .05, peak: .35, f0: 1400 + Math.random() * 900, q: .7 }); } },
+    { id: 'drum', e: '🥁', pt: 'Ba dum tss', en: 'Rimshot', es: 'Ba dum tss', fn: (c, t) => { osc(c, { f0: 160, f1: 45, t, dur: .18, peak: .7, att: .004 }); osc(c, { f0: 160, f1: 45, t: t + .2, dur: .18, peak: .7, att: .004 }); noise(c, { t: t + .42, dur: .12, peak: .45, f0: 1900, q: .8 }); noise(c, { t: t + .5, dur: .7, peak: .3, type: 'highpass', f0: 7000, att: .004 }); } },
+    { id: 'fail', e: '😢', pt: 'Trombone triste', en: 'Sad trombone', es: 'Trombón triste', fn: (c, t) => { [[311, .4, 0], [293, .4, .45], [277, .4, .9]].forEach(([f, d, o]) => osc(c, { type: 'sawtooth', f0: f, t: t + o, dur: d, peak: .16, att: .04, lp: 900 })); osc(c, { type: 'sawtooth', f0: 261, f1: 196, t: t + 1.35, dur: .9, peak: .16, att: .04, lp: 900, vib: [6, 5] }); } },
+    { id: 'win', e: '🏆', pt: 'Vitória', en: 'Victory', es: 'Victoria', fn: (c, t) => { [523, 659, 784].forEach((f, i) => osc(c, { type: 'triangle', f0: f, t: t + i * .11, dur: .16, peak: .22 })); osc(c, { type: 'triangle', f0: 1047, t: t + .36, dur: .6, peak: .24 }); osc(c, { type: 'sine', f0: 1319, t: t + .4, dur: .5, peak: .1 }); } },
+    { id: 'laugh', e: '😂', pt: 'Risada', en: 'Laugh', es: 'Risa', fn: (c, t) => { for (let i = 0; i < 6; i++) osc(c, { type: 'sawtooth', f0: 250 - i * 14, f1: 200 - i * 14, t: t + i * .14, dur: .09, peak: .3, att: .012, bp: [900 + (i % 2) * 150, 3] }); } },
+    { id: 'wow', e: '😮', pt: 'Uau', en: 'Wow', es: 'Guau', fn: (c, t) => { osc(c, { f0: 320, f1: 920, t, dur: .28, peak: .24, vib: [6, 10] }); osc(c, { f0: 920, f1: 420, t: t + .3, dur: .4, peak: .24, vib: [6, 10] }); } },
+    { id: 'bell', e: '🔔', pt: 'Sino', en: 'Bell', es: 'Campana', fn: (c, t) => { [[880, 1.3, .26], [1760, .7, .1], [2637, .45, .07]].forEach(([f, d, p]) => osc(c, { f0: f, t, dur: d, peak: p, att: .004 })); } },
+    { id: 'laser', e: '🔫', pt: 'Laser', en: 'Laser', es: 'Láser', fn: (c, t) => { osc(c, { type: 'square', f0: 1900, f1: 140, t, dur: .28, peak: .14, att: .004, lp: 3200 }); } },
+    { id: 'boing', e: '🪀', pt: 'Boing', en: 'Boing', es: 'Boing', fn: (c, t) => { osc(c, { f0: 180, f1: 720, t, dur: .15, peak: .3, vib: [18, 30] }); osc(c, { f0: 720, f1: 220, t: t + .16, dur: .38, peak: .3, vib: [18, 40] }); } },
+    { id: 'pop', e: '🫧', pt: 'Pop', en: 'Pop', es: 'Pop', fn: (c, t) => { osc(c, { f0: 900, f1: 240, t, dur: .09, peak: .5, att: .003 }); noise(c, { t, dur: .03, peak: .12, type: 'highpass', f0: 3000 }); } },
+    { id: 'alarm', e: '🚨', pt: 'Alarme', en: 'Alarm', es: 'Alarma', fn: (c, t) => { for (let i = 0; i < 4; i++) osc(c, { type: 'square', f0: i % 2 ? 980 : 760, t: t + i * .2, dur: .17, peak: .12, att: .006, lp: 2600 }); } },
+    { id: 'whoosh', e: '💨', pt: 'Vush', en: 'Whoosh', es: 'Zas', fn: (c, t) => { noise(c, { t, dur: .75, peak: .4, f0: 300, f1: 3200, f2: 400, sweep: .35, q: 1.2, att: .12 }); } },
+    { id: 'coin', e: '🪙', pt: 'Moeda', en: 'Coin', es: 'Moneda', fn: (c, t) => { osc(c, { type: 'square', f0: 988, t, dur: .08, peak: .12, att: .004, lp: 3500 }); osc(c, { type: 'square', f0: 1319, t: t + .08, dur: .42, peak: .12, att: .004, lp: 3500 }); } }
+  ];
+  const BMAP = new Map(BUILTIN.map(b => [b.id, b]));
+  const label = b => tx(b.pt, b.en, b.es);
+  function playBuiltin(b) {
+    const c = ctx(); if (!c || !out) return;
+    out.gain.value = Math.min(1.6, Math.max(0, level()) * 1.2);
+    try { b.fn(c, c.currentTime + .02); } catch (e) {}
+  }
+  function playCustom(s) {
+    const u = window.Srv && Srv.soundUrl ? Srv.soundUrl(s.path) : null; if (!u) return;
+    try {
+      const a = new Audio(u); a.preload = 'auto'; a.referrerPolicy = 'no-referrer'; a.volume = Math.min(1, Math.max(0, level()));
+      const stop = setTimeout(() => { try { a.pause(); } catch (e) {} }, 9000);
+      a.addEventListener('ended', () => clearTimeout(stop)); a.addEventListener('error', () => clearTimeout(stop));
+      a.play().catch(() => clearTimeout(stop));
+    } catch (e) {}
+  }
+  const announce = (who, name) => { try { if (who) toast('🎵 ' + who + ': ' + name); } catch (e) {} };
+
+  /* ---- enviar (você toca e a call inteira ouve) ---- */
+  let lastSend = 0;
+  function fire(kind, item, btn) {
+    const now = Date.now(); if (now - lastSend < 1200) return; lastSend = now;
+    if (btn) { btn.classList.add('hit'); setTimeout(() => btn.classList.remove('hit'), 300); }
+    if (kind === 'b') playBuiltin(item); else playCustom(item);
+    let why = '';
+    try { if (typeof roomCanSpeak !== 'undefined' && !roomCanSpeak) why = 'perm'; else if (modOf(myKeys()).m) why = 'mod'; } catch (e) {}
+    if (why) { try { toast(tx('Você não pode falar aqui agora, só você ouve esse som.', 'You can not talk here right now, only you hear this sound.', 'No puedes hablar aquí ahora, solo tú oyes este sonido.')); } catch (e) {} return; }
+    try { broadcast({ t: 'sfx', k: kind, id: item.id }); } catch (e) {}
+  }
+
+  /* ---- receber (valida tudo: só ids conhecidos, no máximo 1 som por segundo por pessoa) ---- */
+  const lastFrom = new Map();
+  function onRemote(pid, d) {
+    if (!d || (d.k !== 'b' && d.k !== 's') || typeof d.id !== 'string' || d.id.length > 40) return;
+    if (!hearing() || !roomOpen()) return;
+    const now = Date.now(); if (now - (lastFrom.get(pid) || 0) < 1000) return; lastFrom.set(pid, now);
+    try { if (selfDeaf || modOf(myKeys()).d) return; } catch (e) {}
+    const p = people.get(pid), who = p && p.name ? String(p.name).slice(0, 24) : '';
+    const un = p && p.prof && p.prof.username;
+    if (un && NSFx.personOff(un)) return;
+    if (d.k === 'b') { const b = BMAP.get(d.id); if (b) { playBuiltin(b); announce(who, label(b)); } return; }
+    const sid = roomSid(); if (!sid || !window.Srv || !Srv.soundsFor) return;
+    const go = list => { const s = list.find(x => x.id === d.id); if (!s) return false; playCustom(s); announce(who, s.name); return true; };
+    Srv.soundsFor(sid).then(l => { if (!go(l)) Srv.soundsFor(sid, true).then(go); }).catch(() => {});
+  }
+
+  /* ---- janelinha com os sons ---- */
+  let panel = null;
+  const outside = e => { const b = $('btnBoard'); if (panel && !panel.contains(e.target) && !(b && b.contains(e.target))) close(); };
+  const esc = e => { if (e.key === 'Escape') close(); };
+  function close() {
+    if (panel) { panel.remove(); panel = null; }
+    document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', esc, true);
+    const b = $('btnBoard'); if (b) b.setAttribute('aria-expanded', 'false');
+  }
+  const E = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; };
+  function soundBtn(emoji, name, fn) {
+    const b = E('button', 'bp-s'); b.type = 'button'; b.title = name;
+    b.append(E('span', 'e', emoji), E('span', 'n', name)); b.onclick = () => fn(b); return b;
+  }
+  function place() {
+    const b = $('btnBoard'); if (!panel || !b) return;
+    const r = b.getBoundingClientRect(), w = Math.min(360, innerWidth - 16);
+    panel.style.left = Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8)) + 'px';
+    panel.style.bottom = Math.round(innerHeight - r.top + 8) + 'px';
+    panel.style.maxHeight = Math.max(200, Math.min(520, r.top - 16)) + 'px';
+  }
+  function open() {
+    if (panel) return close();
+    const mine = panel = E('div'); mine.id = 'boardPanel'; mine.setAttribute('role', 'dialog');
+    mine.setAttribute('aria-label', tx('Efeitos sonoros', 'Sound effects', 'Efectos de sonido'));
+    const h = E('div', 'bp-h'), x = E('button', 'sec', '✕'); x.type = 'button'; x.onclick = close; x.title = tx('Fechar', 'Close', 'Cerrar');
+    h.append(E('b', '', '🎵 ' + tx('Efeitos sonoros', 'Sound effects', 'Efectos de sonido')), x);
+    const body = E('div', 'bp-b');
+    const srvBox = E('div'), stdBox = E('div'), grid = E('div', 'bp-g');
+    BUILTIN.forEach(b => grid.append(soundBtn(b.e, label(b), btn => fire('b', b, btn))));
+    stdBox.append(E('h4', '', tx('Padrão', 'Default', 'Estándar')), grid);
+    const sid = roomSid();
+    if (sid && window.Srv && Srv.soundsFor) {
+      srvBox.append(E('h4', '', tx('Sons do servidor', 'Server sounds', 'Sonidos del servidor')), E('p', 'bp-note', tx('Carregando…', 'Loading…', 'Cargando…')));
+      body.append(srvBox);
+      Srv.soundsFor(sid, true).then(list => {
+        if (panel !== mine) return;
+        srvBox.textContent = ''; srvBox.append(E('h4', '', tx('Sons do servidor', 'Server sounds', 'Sonidos del servidor')));
+        if (list.length) { const g = E('div', 'bp-g'); list.forEach(s => g.append(soundBtn('🔊', s.name, btn => fire('s', s, btn)))); srvBox.append(g); }
+        else srvBox.append(E('p', 'bp-note', tx('Nenhum som personalizado ainda. Quem gerencia o servidor adiciona em Configurações do servidor → Sons.', 'No custom sounds yet. Server managers add them in Server settings → Sounds.', 'Aún no hay sonidos personalizados. Quien gestiona el servidor los añade en Ajustes del servidor → Sonidos.')));
+        if (Srv.canSounds && Srv.canSounds(sid)) { const add = E('button', 'sec', '＋ ' + tx('Gerenciar sons do servidor', 'Manage server sounds', 'Gestionar sonidos del servidor')); add.type = 'button'; add.style.marginTop = '8px'; add.onclick = () => { close(); Srv.openSounds(); }; srvBox.append(add); }
+        place();
+      }).catch(() => {});
+    }
+    body.append(stdBox);
+    const f = E('div', 'bp-f'), rg = E('input'); rg.type = 'range'; rg.min = '0'; rg.max = '100'; rg.value = String(Math.round(vol() * 100));
+    rg.setAttribute('aria-label', tx('Volume dos sons', 'Sounds volume', 'Volumen de los sonidos'));
+    rg.oninput = () => lsSet(KV, String(rg.value / 100));
+    const lb = E('label'), ck = E('input'); ck.type = 'checkbox'; ck.checked = hearing(); ck.onchange = () => lsSet(KO, ck.checked ? '1' : '0');
+    lb.append(ck, E('span', '', tx('Ouvir sons dos outros', 'Hear others’ sounds', 'Oír sonidos de otros')));
+    f.append(E('span', '', '🔉'), rg, lb);
+    mine.append(h, body, f); document.body.append(mine);
+    $('btnBoard').setAttribute('aria-expanded', 'true'); place();
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', esc, true);
+  }
+  function paint() { const b = $('btnBoard'); if (b) { b.title = tx('Efeitos sonoros (tocar para a call)', 'Sound effects (play for the call)', 'Efectos de sonido (para la llamada)'); b.setAttribute('aria-label', b.title); } }
+  const b0 = $('btnBoard'); if (b0) b0.onclick = open;
+  paint(); document.addEventListener('ns-lang', paint);
+  addEventListener('resize', place);
+  return { onRemote, close, open };
+})();
+
+/* campo de mensagem do servidor: se o chat fica estreito, o texto ganha a linha toda e os botões vão para baixo */
+(() => {
+  const f = document.getElementById('svForm'); if (!f || !window.ResizeObserver) return;
+  new ResizeObserver(() => { const w = f.clientWidth; if (w > 0) f.classList.toggle('tight', w < 400); }).observe(f);
+})();
+
+/* =====================  v42: cursor do mouse personalizado (escolhido no perfil, salvo neste aparelho)  ===================== */
+window.NSCursor = (() => {
+  const KEY = 'ns-cursor', MAXSRC = 128;
+  const tx = (pt, en, es) => NSFx.tx(pt, en, es);
+  const read = () => { try { const o = JSON.parse(localStorage.getItem(KEY) || 'null'); return o && typeof o.u === 'string' && /^data:image\/png;base64,[A-Za-z0-9+\/=]+$/.test(o.u) && o.u.length < 400000 ? { u: o.u, size: [24, 32, 48, 64].includes(+o.size) ? +o.size : 32, hot: o.hot === 'c' ? 'c' : 'tl' } : null; } catch (e) { return null; } };
+  const write = o => { try { if (o) localStorage.setItem(KEY, JSON.stringify(o)); else localStorage.removeItem(KEY); return true; } catch (e) { return false; } };
+  const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('img')); i.src = src; });
+  async function draw(src, box) {   // desenha a imagem dentro de um quadrado box×box (sem esticar)
+    const im = await loadImg(src), w = im.naturalWidth || 64, h = im.naturalHeight || 64, k = Math.min(box / w, box / h);
+    const cv = document.createElement('canvas'); cv.width = box; cv.height = box;
+    const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high';
+    const dw = Math.max(1, Math.round(w * k)), dh = Math.max(1, Math.round(h * k));
+    g.drawImage(im, Math.floor((box - dw) / 2), Math.floor((box - dh) / 2), dw, dh);
+    return cv.toDataURL('image/png');
+  }
+  let seq = 0;
+  async function apply() {
+    const my = ++seq, o = read(), root = document.documentElement;
+    let st = document.getElementById('ns-cursor-css');
+    if (!o) { if (st) st.remove(); root.classList.remove('nscur', 'nocur'); return; }
+    let url; try { url = await draw(o.u, o.size); } catch (e) { return; }
+    if (my !== seq) return;
+    const hx = o.hot === 'c' ? Math.round(o.size / 2) : 0, c = 'url("' + url + '") ' + hx + ' ' + hx;
+    if (!st) { st = document.createElement('style'); st.id = 'ns-cursor-css'; document.head.append(st); }
+    st.textContent = 'html.nscur, html.nscur body, html.nscur *:not(textarea):not(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"])):not(#dockGrip):not(#dockGrip *) { cursor: ' + c + ', auto !important; }';
+    root.classList.add('nscur', 'nocur');   // "nocur" desliga o cursor padrão do site
+  }
+  async function pick(file) {   // imagem qualquer → PNG até 128px
+    if (!file) return null;
+    if (file.size > 3145728) throw new Error(tx('A imagem passa de 3 MB.', 'The image is over 3 MB.', 'La imagen supera 3 MB.'));
+    const u = URL.createObjectURL(file);
+    try { return await draw(u, MAXSRC); } catch (e) { throw new Error(tx('Não consegui abrir essa imagem.', 'Could not open that image.', 'No se pudo abrir esa imagen.')); } finally { URL.revokeObjectURL(u); }
+  }
+  function mount() {
+    const dlg = document.getElementById('dlgProfile'), before = document.getElementById('pfConns');
+    if (!dlg || !before || document.getElementById('pfCursor')) return;
+    const E = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; };
+    const host = E('div'); host.id = 'pfCursor';
+    const h = E('div', 'pfx-h', '🖱️ ' + tx('Cursor do mouse', 'Mouse cursor', 'Cursor del mouse'));
+    const hint = E('p', 'mut', tx('Escolha qualquer imagem (PNG, JPG, GIF, WEBP ou SVG; fundo transparente fica melhor). Vale só para você, neste aparelho, e é aplicado na hora.', 'Pick any image (PNG, JPG, GIF, WEBP or SVG; a transparent background looks best). Only you see it, on this device, and it applies right away.', 'Elige cualquier imagen (PNG, JPG, GIF, WEBP o SVG; con fondo transparente se ve mejor). Solo lo ves tú, en este dispositivo, y se aplica al instante.'));
+    hint.style.margin = '0';
+    const box = E('div', 'pcur-box'), row = E('div', 'pcur-row'), msg = E('p', 'mut', ''); msg.style.margin = '0';
+    const file = E('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+    const choose = E('button', 'sec', tx('Escolher imagem', 'Choose image', 'Elegir imagen')); choose.type = 'button';
+    const reset = E('button', 'sec', tx('Voltar ao padrão', 'Back to default', 'Volver al predeterminado')); reset.type = 'button';
+    const sz = E('select'), hot = E('select');
+    [24, 32, 48, 64].forEach(n => { const o = E('option', '', n + ' px'); o.value = String(n); sz.append(o); });
+    [['tl', tx('Ponta no canto (seta)', 'Tip at the corner (arrow)', 'Punta en la esquina (flecha)')], ['c', tx('Ponta no centro (mira)', 'Tip at the center (crosshair)', 'Punta en el centro (mira)')]].forEach(([v, l]) => { const o = E('option', '', l); o.value = v; hot.append(o); });
+    sz.title = tx('Tamanho', 'Size', 'Tamaño'); hot.title = tx('Onde fica o clique', 'Where the click lands', 'Dónde cae el clic');
+    row.append(choose, reset); const row2 = E('div', 'pcur-row'); row2.append(sz, hot);
+    const paint = () => {
+      const o = read(); box.textContent = '';
+      if (o) { const im = new Image(); im.src = o.u; im.alt = ''; box.append(im); sz.value = String(o.size); hot.value = o.hot; }
+      else box.textContent = tx('Cursor padrão do site', 'Default site cursor', 'Cursor predeterminado del sitio');
+      reset.disabled = !o; sz.disabled = hot.disabled = !o;
+    };
+    const say = (t, bad) => { msg.textContent = t || ''; msg.style.color = bad ? '#ff8a98' : ''; };
+    choose.onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0]; file.value = ''; if (!f) return;
+      try {
+        const u = await pick(f), o = read() || { size: 32, hot: 'tl' };
+        if (!write({ u, size: o.size, hot: o.hot })) throw new Error(tx('Não deu para salvar neste navegador.', 'Could not save in this browser.', 'No se pudo guardar en este navegador.'));
+        say(tx('Cursor aplicado ✓ (se for GIF, vale o primeiro quadro)', 'Cursor applied ✓ (for a GIF, the first frame is used)', 'Cursor aplicado ✓ (si es GIF, se usa el primer cuadro)')); paint(); apply();
+      } catch (e) { say(e.message, true); }
+    };
+    reset.onclick = () => { write(null); say(''); paint(); apply(); };
+    const upd = () => { const o = read(); if (!o) return; o.size = +sz.value; o.hot = hot.value; write(o); apply(); };
+    sz.onchange = hot.onchange = upd;
+    host.append(h, hint, box, row, row2, msg, file); before.before(host); paint();
+  }
+  new MutationObserver(() => { const d = document.getElementById('dlgProfile'); if (d && d.open) mount(); }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  apply();
+  return { apply };
+})();
+</script>
+<script>
+/* v42: animações infinitas (degradê/brilho de nomes, borda arco-íris das tags, molduras) ficam sincronizadas no relógio da página.
+   Antes, cada vez que a lista era redesenhada (ao clicar num chat) as animações recomeçavam do zero e as cores davam um salto. */
+(() => {
+  if (!window.CSSAnimation || !document.getAnimations) return;
+  const NAMES = new Set(['nsShimmer', 'nsTgRb', 'nsTgPulse', 'nsTgFloat', 'nsTgBlink', 'nsTgShake', 'nsTgGlow', 'pfxrb', 'pcRing', 'vpulse', 'callpulse']);
+  let q = 0;
+  const sync = () => {
+    q = 0;
+    try {
+      document.getAnimations().forEach(a => {
+        if (!(a instanceof CSSAnimation) || !NAMES.has(a.animationName) || a.startTime === 0) return;
+        const t = a.effect && a.effect.getTiming();
+        if (t && t.iterations === Infinity) a.startTime = 0;
+      });
+    } catch (e) {}
+  };
+  const sched = () => { if (!q) q = requestAnimationFrame(sync); };
+  new MutationObserver(sched).observe(document.body, { childList: true, subtree: true });
+  sched();
 })();
 </script>
 </body>
