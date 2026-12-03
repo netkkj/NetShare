@@ -955,6 +955,8 @@ window.NSFx = (() => {
     const c = ctx(); if (!c) return;
     let t = c.currentTime + .01; SND[kind].forEach(([f, d]) => { tone(c, f, t, d + .06, .16); t += d; });
   }
+  const unlock = () => { const c = ctx(); if (c && c.state === 'running') ['pointerdown', 'touchend', 'keydown'].forEach(ev => removeEventListener(ev, unlock, true)); };
+  ['pointerdown', 'touchend', 'keydown'].forEach(ev => addEventListener(ev, unlock, { capture: true, passive: true }));   // celulares só liberam som depois de um toque
   return { play, hush(ms) { hushUntil = Date.now() + ms; }, personOff, setPerson, enabled, setEnabled,
     tx: (pt, en, es) => { const l = String(typeof lang === 'string' ? lang : 'pt-BR'); return l.startsWith('en') ? en : l.startsWith('es') ? (es || en) : pt; } };
 })();
@@ -4329,6 +4331,7 @@ window.Acc = (() => {
     spotify:   { n: 'Spotify',     c: '#1ed760', u: h => 'https://open.spotify.com/user/' + h },
     steam:     { n: 'Steam',       c: '#66c0f4', u: h => 'https://steamcommunity.com/id/' + h },
     reddit:    { n: 'Reddit',      c: '#ff7a45', u: h => 'https://www.reddit.com/user/' + h },
+    gunslol:   { n: 'guns.lol',    c: '#ff6b2b', u: h => 'https://guns.lol/' + h },
     discord:   { n: 'Discord',     c: '#7289da', u: null }
   };
   const CONN_RE = /^[A-Za-z0-9._-]{1,40}$/;
@@ -7725,15 +7728,30 @@ function vozNode(path, secs) {   // player dentro da mensagem
   const dur = () => au && isFinite(au.duration) && au.duration > 0 ? au.duration : secs || 1;
   let ctxP = null;   // plano B: se o navegador não toca o arquivo no <audio>, decodifica e toca pelo WebAudio
   const stop = () => { if (au) au.pause(); if (ctxP) { const c = ctxP; ctxP = null; try { c.src.onended = null; c.src.stop(); } catch (e) {} try { c.ac.close(); } catch (e) {} pl.textContent = '▶'; } };
+  let failed = false;
   const viaCtx = async () => {
+    let ac = null;
+    try { const AC = window.AudioContext || window.webkitAudioContext; ac = new AC(); if (ac.resume) ac.resume().catch(() => {}); } catch (e) { return toast(LL('Não foi possível tocar este áudio.', 'Could not play this audio.')); }   // criado já no toque (iPhone exige)
     try {
-      const buf = await vozDecode(await (await fetch(url)).blob()), AC = window.AudioContext || window.webkitAudioContext, ac = new AC(), src = ac.createBufferSource();
+      const buf = await vozDecode(await (await fetch(url)).blob()), src = ac.createBufferSource();
       src.buffer = buf; src.playbackRate.value = rate; src.connect(ac.destination);
       if (ac.resume) await ac.resume();
+      if (ac.state !== 'running') { try { ac.close(); } catch (e) {} pl.textContent = '▶'; return toast(LL('Toque em ▶ de novo para ouvir.', 'Tap ▶ again to listen.')); }
       ctxP = { ac, src }; pl.textContent = '⏸'; if (vozStop && vozStop !== stop) vozStop(); vozStop = stop;
       src.onended = () => { if (ctxP && ctxP.src === src) { ctxP = null; pl.textContent = '▶'; try { ac.close(); } catch (e) {} } };
       src.start();
-    } catch (e) { pl.textContent = '▶'; toast(LL('Não foi possível tocar este áudio.', 'Could not play this audio.')); }
+    } catch (e) {
+      try { ac.close(); } catch (x) {} pl.textContent = '▶';
+      let why = '';   // descobre o motivo de verdade (arquivo não existe, bucket privado, tipo errado, rede/CSP...)
+      try {
+        const r = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-1' } }), ty = r.headers.get('content-type') || '?';
+        why = r.ok || r.status === 206 ? LL('o arquivo existe (' + ty + ') mas o navegador não conseguiu decodificar', 'the file exists (' + ty + ') but the browser could not decode it')
+          : r.status === 404 || r.status === 400 ? LL('o arquivo não foi encontrado no servidor (erro ' + r.status + '): confira se o bucket "voice-messages" existe e é público', 'the file was not found on the server (error ' + r.status + '): check that the "voice-messages" bucket exists and is public')
+          : LL('o servidor recusou (erro ' + r.status + ')', 'the server refused (error ' + r.status + ')');
+      } catch (x) { why = LL('a conexão com o arquivo foi bloqueada (rede, extensão ou política de segurança do site)', 'the connection to the file was blocked (network, extension or the site security policy)'); }
+      toast(LL('Não foi possível tocar este áudio: ', 'Could not play this audio: ') + why);
+      console.warn('[NetShare] áudio falhou:', url, e);
+    }
   };
   const get = () => {
     if (au) return au; au = new Audio(); au.preload = 'none'; au.src = url; au.playbackRate = rate;
@@ -7741,10 +7759,10 @@ function vozNode(path, secs) {   // player dentro da mensagem
     au.onpause = () => { pl.textContent = '▶'; };
     au.onended = () => { au.currentTime = 0; rg.value = 0; tm.textContent = vozFmt(secs); pl.textContent = '▶'; };
     au.ontimeupdate = () => { rg.value = Math.min(1000, au.currentTime / dur() * 1000); tm.textContent = vozFmt(au.currentTime); };
-    au.onerror = () => { pl.textContent = '▶'; if (!ctxP) viaCtx(); };
+    au.onerror = () => { pl.textContent = '▶'; failed = true; if (!ctxP) viaCtx(); };
     return au;
   };
-  const tog = () => { if (ctxP) return stop(); const a = get(); a.muted = false; a.volume = 1; if (a.paused) a.play().catch(() => { if (!ctxP) viaCtx(); }); else a.pause(); };
+  const tog = () => { if (ctxP) return stop(); if (failed) return viaCtx(); const a = get(); a.muted = false; a.volume = 1; if (a.paused) a.play().catch(() => { failed = true; if (!ctxP) viaCtx(); }); else a.pause(); };
   rg.oninput = () => { const a = get(); try { a.currentTime = rg.value / 1000 * dur(); } catch (e) {} };
   const tr = mk('📝', () => runTr(), 'vspd'), box = el('div', 'vtr hidden'); let busy = false;
   tr.title = LL('Transcrever e traduzir (grátis, no seu aparelho)', 'Transcribe and translate (free, on your device)'); tr.setAttribute('aria-label', tr.title);
@@ -11196,6 +11214,39 @@ return { onAuth, cardExtras, badgeEl, colorOfUser, colorSig, statusButton, voice
   html:not(.nocur), html:not(.nocur) body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M4 2.5v19.5l5-4.6 3.4 8 3.6-1.5-3.4-7.8 6.8-.3z' fill='%236c7cff' stroke='white' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 4 3, auto; }
   html:not(.nocur) a, html:not(.nocur) button:not(:disabled), html:not(.nocur) select, html:not(.nocur) summary, html:not(.nocur) label, html:not(.nocur) [role="button"], html:not(.nocur) .click,
   html:not(.nocur) input[type="checkbox"], html:not(.nocur) input[type="radio"], html:not(.nocur) input[type="range"], html:not(.nocur) input[type="file"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M4 2.5v19.5l5-4.6 3.4 8 3.6-1.5-3.4-7.8 6.8-.3z' fill='%2343d9a3' stroke='white' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E") 4 3, pointer; }
+
+  /* ---------- ajustes de celular (recursos novos) ---------- */
+  #btnSfx { flex: 0 0 auto; width: 44px; padding: 0 !important; font-size: 1.05rem; }
+  .roomtimer { min-width: 0; }
+  .ptime, .prt .ptime { white-space: nowrap; flex: 0 0 auto; }
+  .vclock { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fmsg, .fwrap { box-sizing: border-box; min-width: 0; }
+  .fmsg .ftx small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fimg img { width: auto; height: auto; }
+  .pc-sfx { width: 100%; white-space: normal; text-align: left; line-height: 1.3; }
+  .dlg-in select, .dlg-in input[type="file"], .dlg-in input[type="url"], .dlg-in input[type="text"] { box-sizing: border-box; width: 100%; max-width: 100%; margin-top: 8px; }
+  .dlg-in > button { margin-top: 10px; }
+  .fprog { margin: 10px 0; }
+  @media (hover: none), (max-width: 860px) {
+    #btnSfx { min-height: 44px; width: 46px; }
+    .fmsg .fdl { width: 44px; height: 44px; }
+    .vmic { min-width: 44px; min-height: 44px; }
+    #mentPick .mrow2 { min-height: 44px; }
+    .dlg-in select, .dlg-in input { font-size: 16px; min-height: 44px; }   /* 16px evita o zoom automático do iPhone */
+    .pc-sfx { min-height: 44px; }
+    .dlg-in .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dlg-in .acts button { flex: 1 1 140px; min-height: 44px; }
+  }
+  @media (max-width: 520px) {
+    #room header .roomtimer { flex: 1 1 100%; order: 5; font-size: .74rem; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #room header h2 { max-width: 100%; }
+    .fmsg, .fwrap { width: 100%; max-width: 100%; }
+    .fimg img { max-height: 220px; }
+    #room #people .prow { flex-wrap: wrap; }
+    #room #people .prt { flex-wrap: wrap; justify-content: flex-end; }
+    .vclock { padding-left: 12px; }
+  }
+  @media (max-width: 860px) { #room.narrow #btnSfx { flex: none; } }
   /* ---------- tempo da call ---------- */
   .roomtimer { font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ptime { font-size: .72rem; opacity: .75; margin-right: 6px; font-variant-numeric: tabular-nums; }
