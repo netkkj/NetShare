@@ -9261,6 +9261,20 @@ function memberRoleSelect(m, done) {
 }
 
 /* ----- cargos: dar/tirar de uma pessoa ----- */
+/* grava o conjunto de cargos de uma pessoa; devolve o erro (ou null). Usada pelo seletor e pelo botão + do cartão */
+async function saveMemberRoles(m, set) {
+  let { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
+  if (error) {   // plano B: grava direto na tabela, um cargo a mais ou a menos por vez (precisa da migração migracao_varios_cargos.sql para a tabela aceitar vários cargos por pessoa)
+    const before = new Set(mroles.get(m.user_id) || []);
+    const add = [...set].filter(x => !before.has(x)), del = [...before].filter(x => !set.has(x));
+    let e2 = null;
+    for (const rid of del) { const r = await sb().from('member_roles').delete().eq('server_id', cur.id).eq('user_id', m.user_id).eq('role_id', rid); if (r.error) { e2 = r.error; break; } }
+    if (!e2 && add.length) { const r = await sb().from('member_roles').insert(add.map(rid => ({ server_id: cur.id, user_id: m.user_id, role_id: rid }))); if (r.error) e2 = r.error; }
+    error = e2 ? (error || e2) : null;
+    if (error && e2 && /duplicate|unique|23505/i.test(String(e2.message || '') + (e2.code || ''))) error = { message: LL('O banco só aceita 1 cargo por pessoa. Rode o arquivo migracao_varios_cargos.sql no Supabase (SQL Editor).', 'The database only allows 1 role per person. Run migracao_varios_cargos.sql in Supabase (SQL Editor).') };
+  }
+  return error;
+}
 function rolePicker(m, host) {
   host.textContent = '';
   if (!roles.length) { host.append(el('p', 'mut', t('noRolesHere'))); return; }
@@ -9272,16 +9286,7 @@ function rolePicker(m, host) {
     chain = chain.then(async () => {
       const set = new Set(mroles.get(m.user_id) || []);
       snap.forEach((on, id) => { if (on) set.add(id); else set.delete(id); });
-      let { error } = await sb().rpc('ns_set_member_roles', { p_server: cur.id, p_user: m.user_id, p_roles: [...set] });
-      if (error) {   // plano B: grava direto na tabela, um cargo a mais ou a menos por vez (precisa da migração migracao_varios_cargos.sql para a tabela aceitar vários cargos por pessoa)
-        const before = new Set(mroles.get(m.user_id) || []);
-        const add = [...set].filter(x => !before.has(x)), del = [...before].filter(x => !set.has(x));
-        let e2 = null;
-        for (const rid of del) { const r = await sb().from('member_roles').delete().eq('server_id', cur.id).eq('user_id', m.user_id).eq('role_id', rid); if (r.error) { e2 = r.error; break; } }
-        if (!e2 && add.length) { const r = await sb().from('member_roles').insert(add.map(rid => ({ server_id: cur.id, user_id: m.user_id, role_id: rid }))); if (r.error) e2 = r.error; }
-        error = e2 ? (error || e2) : null;
-        if (error && e2 && /duplicate|unique|23505/i.test(String(e2.message || '') + (e2.code || ''))) error = { message: LL('O banco só aceita 1 cargo por pessoa. Rode o arquivo migracao_varios_cargos.sql no Supabase (SQL Editor).', 'The database only allows 1 role per person. Run migracao_varios_cargos.sql in Supabase (SQL Editor).') };
-      }
+      const error = await saveMemberRoles(m, set);
       if (error) { boxes.forEach((c, id) => { c.checked = hasRole(m.user_id, id); }); return err(error); }
       mroles.set(m.user_id, set); renderMembers(); repaintNames();
     }).catch(() => {});
@@ -11145,7 +11150,6 @@ function cardExtras(p, box) {
   if (canNick(m)) { const nb = mk('✏️ ' + LL('Apelido neste servidor', 'Nickname in this server'), () => { $('dlgCard').close(); dlgNickname(m); }, 'sec'); nb.style.marginTop = '8px'; box.append(nb); }
   const lab = k => k === 'owner' ? t('owner') : k === 'admin' ? t('admin') : t('member');
   /* uma única seção "Cargos": cargo base (Dono/Admin/Membro) + cargos personalizados */
-  const rs = roles.filter(r => hasRole(m.user_id, r.id));
   const sep = el('div', 'sgrp'); sep.append(el('span', '', t('roles')));
   box.append(sep);
   const chips = el('div', 'rchips');
@@ -11154,16 +11158,46 @@ function cardExtras(p, box) {
     base.textContent = baseName(m.role); base.style.setProperty('--c', baseColor(m.role));
     NS.style(base, baseNs(m.role), ''); base.style.display = baseHidden(m.role) ? 'none' : '';
   };
-  paintBase(); chips.append(base);
-  rs.forEach(r => { const c = el('span', 'gbadge', r.name); c.style.setProperty('--c', r.color); NS.style(c, nsOfRole(r), ''); chips.append(c); });
-  box.append(chips);
+  const canRoles = can('manage_roles') || myRole === 'owner';
+  let rq = Promise.resolve();
+  const menu = el('div', 'rchips'); menu.hidden = true; menu.style.marginTop = '6px';
+  const change = (rid, on) => {   // fila: dá para adicionar vários cargos em seguida sem um sobrescrever o outro
+    rq = rq.then(async () => {
+      const set = new Set(mroles.get(m.user_id) || []);
+      if (on) set.add(rid); else set.delete(rid);
+      const e = await saveMemberRoles(m, set);
+      if (e) return err(e);
+      mroles.set(m.user_id, set); renderMembers(); repaintNames(); paintChips();
+    }).catch(() => {});
+  };
+  const paintChips = () => {
+    chips.textContent = ''; menu.textContent = '';
+    paintBase(); chips.append(base);
+    const mine = roles.filter(r => hasRole(m.user_id, r.id)), free = roles.filter(r => !hasRole(m.user_id, r.id));
+    mine.forEach(r => {
+      const c = el('span', 'gbadge', r.name); c.style.setProperty('--c', r.color); NS.style(c, nsOfRole(r), '');
+      if (canRoles) { const x = el('span', '', ' ✕'); x.style.cursor = 'pointer'; x.title = LL('Tirar este cargo', 'Remove this role'); x.onclick = () => change(r.id, false); c.append(x); }
+      chips.append(c);
+    });
+    if (canRoles && roles.length) {
+      const plus = el('button', 'gbadge', '+'); plus.type = 'button'; plus.title = LL('Adicionar cargo', 'Add role');
+      plus.style.cssText = 'cursor:pointer;min-height:0;padding:2px 10px;font-weight:800;background:transparent';
+      plus.onclick = () => { menu.hidden = !menu.hidden; };
+      chips.append(plus);
+      free.forEach(r => {
+        const c = el('button', 'gbadge', '+ ' + r.name); c.type = 'button'; c.style.setProperty('--c', r.color);
+        c.style.cssText += ';cursor:pointer;min-height:0;padding:2px 10px;background:transparent';
+        c.onclick = () => change(r.id, true); menu.append(c);
+      });
+      if (!free.length) menu.append(el('span', 'mut', LL('Já tem todos os cargos.', 'Already has every role.')));
+    }
+  };
+  paintChips();
+  box.append(chips, menu);
   if (canEditMemberRole(m)) {
     const sel = memberRoleSelect(m, ok => { if (ok) { loadMembers(); paintBase(); } });
     sel.style.marginTop = '8px';
     box.append(sel);
-  }
-  if (can('manage_roles') && roles.length) {
-    const host = el('div', 'rpick'); box.append(host); rolePicker(m, host);
   }
   if (isAdm() && m.user_id !== uid && m.role !== 'owner' && (myRole === 'owner' || m.role === 'member')) {
     const b = mk(t('kick'), async () => {
