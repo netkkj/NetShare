@@ -2439,8 +2439,8 @@ async function getScreenStream(q, frameRate, opt) {
     { video: { frameRate, width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h } },   // sem 'cursor': forçar o cursor na captura faz o Chrome/Edge usar um modo que esconde o mouse em jogos/F11 no Windows; o padrão já mostra o cursor
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true },
       systemAudio: 'include' },
-    { video: { frameRate, width: { ideal: q.w }, height: { ideal: q.h } }, audio: true },
-    { video: true, audio: true },
+    { video: { frameRate, width: { ideal: q.w }, height: { ideal: q.h } }, audio: { restrictOwnAudio: true }, systemAudio: 'include' },   // os fallbacks também tiram o áudio do próprio navegador (as vozes da call), senão quem fala ouve a própria voz de volta, abafada
+    { video: true, audio: { restrictOwnAudio: true }, systemAudio: 'include' },
     { video: true }
   ];
   tries.forEach(c => {
@@ -2513,7 +2513,7 @@ async function share(kind, auto) {
   else if (kind === 'cam' && !hasAudio && camAudioFailed) msgK('camNoAudio');
   else msg('');
   setTimeout(() => { if (['camNoAudio', 'noSysAudio'].includes(msgKey())) msg(''); }, 6000);
-  if (kind === 'cam' && !auto && !micStream) micStart();   // antes o som saía junto da câmera; agora liga o microfone normal (você pode desligar no botão)
+  // câmera: nunca sai áudio dela e o microfone NÃO liga sozinho; só se fala quando a pessoa clica em ligar o microfone
 
   const vt = stream.getVideoTracks()[0];
   vt.contentHint = kind === 'screen' ? (q.fps >= 60 ? 'motion' : 'detail') : 'motion';
