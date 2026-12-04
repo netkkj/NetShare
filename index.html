@@ -8633,17 +8633,34 @@ const NSScroll = (() => {
       const lr = list.getBoundingClientRect();
       list.scrollTop += anchor.getBoundingClientRect().top - lr.top - anchor.__o;
     };
+    /* se o conteúdo cresce depois de abrir (imagens, nomes com estilo/pronome, reações, fontes), continua no fim em vez de parar um pouco acima */
+    let atEnd = true, raf = 0;
+    const keep = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!s.key || !list.isConnected || !list.clientHeight) return;
+        if (anchor) { if (Date.now() < s.hold && !s.touched) apply(); return; }
+        if (atEnd && gap(list) > 1) list.scrollTop = list.scrollHeight;
+      });
+    };
+    if (window.ResizeObserver && window.MutationObserver) {
+      const ro = new ResizeObserver(keep), seen = new WeakSet();
+      const watch = n => { if (n.nodeType === 1 && !seen.has(n)) { seen.add(n); ro.observe(n); } };
+      [...list.children].forEach(watch);
+      new MutationObserver(ms => { ms.forEach(m => m.addedNodes.forEach(watch)); keep(); }).observe(list, { childList: true, subtree: true, characterData: true });
+    }
     s.flush = () => { clearTimeout(s.t); snap(); };
     s.first = key => {   // chamar quando as mensagens do chat acabaram de aparecer
       if (s.key === key) return; s.key = key; s.touched = false;
       const p = load()[key]; anchor = null;
       if (p && !p.b && p.m) { const it = items().find(c => c.dataset.mid === String(p.m)); if (it) { anchor = it; it.__o = +p.o || 0; } }
-      s.hold = Date.now() + 1800; apply(); place();
+      atEnd = !anchor; s.hold = Date.now() + 1800; apply(); place();
     };
-    s.reset = () => { s.flush(); s.key = null; anchor = null; s.hold = 0; };
+    s.reset = () => { s.flush(); s.key = null; anchor = null; s.hold = 0; atEnd = true; };
     list.addEventListener('load', () => { if (Date.now() < s.hold && !s.touched) apply(); }, true);   // imagens carregando não empurram a posição
     ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(ev => list.addEventListener(ev, () => { s.touched = true; }, { passive: true }));
-    list.addEventListener('scroll', () => { place(); clearTimeout(s.t); s.t = setTimeout(snap, 180); }, { passive: true });
+    list.addEventListener('scroll', () => { atEnd = gap(list) < 90; place(); clearTimeout(s.t); s.t = setTimeout(snap, 180); }, { passive: true });
     s.place = place; binds.add(s); place();
     return s;
   }
