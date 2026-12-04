@@ -3046,11 +3046,15 @@ function renderPeople() {
       if (tagC) n.style.color = tagC;
       if (window.NS) NS.apply(n, prof && prof.username, tagC, true);   // noTag: o pronome fica fora do nome, para o nome cortar com "…" sem esconder o pronome nem cortar o brilho dele
       const who = document.createElement('span'); who.className = 'who';
-      who.append(Acc.avatar(prof || { display_name: name }, 28), n);
-      { const tg = document.createElement('span'); tg.className = 'nm-tag'; if (window.NS && NS.applyTag) NS.applyTag(tg, prof && prof.username); who.append(tg); }
+      const wrap = document.createElement('span'); wrap.className = 'nm-wrap';   // nome + ✓ na primeira linha; o pronome desce para a segunda se não couber
+      wrap.append(n);
+      who.append(Acc.avatar(prof || { display_name: name }, 28), wrap);
       if (prof) {
         const vf = document.createElement('span'); vf.className = 'vf'; vf.textContent = '✓';
-        who.append(vf);
+        wrap.append(vf);
+      }
+      { const tg = document.createElement('span'); tg.className = 'nm-tag'; if (window.NS && NS.applyTag) NS.applyTag(tg, prof && prof.username); wrap.append(tg); }
+      if (prof) {
         who.setAttribute('role', 'button'); who.tabIndex = 0; who.title = T('cardVerified');
         const open = () => Acc.showCard(prof);
         who.onclick = open;
@@ -11700,7 +11704,9 @@ return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, st
   #room:not(.narrow) #people { grid-template-columns: minmax(0, 1fr); }
   #people li { min-width: 0; }
   /* pronome da lista: fica ao lado do nome (que corta com "…"), sem overflow:hidden por cima dele, então o brilho/neon não vira um retângulo */
-  #people .prow .nm-tag { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; overflow: visible; font-size: .86rem; line-height: 1.4; }
+  #people .prow .nm-wrap { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 3px; flex: 1 1 0; min-width: 0; }
+  #people .prow .nm-wrap > .nm { flex: 0 1 auto; max-width: 100%; }
+  #people .prow .nm-tag { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; font-size: .86rem; line-height: 1.4; padding: 2px 0; }
   #people .prow .nm-tag:empty { display: none; }
   #people .prow .nm-tag .ns-tag { margin: 0; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; }
   #people .prow .nm-tag .ns-tag .ns-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: .1em; }
