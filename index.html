@@ -8595,7 +8595,7 @@ const NSScroll = (() => {
   addEventListener('pagehide', () => binds.forEach(x => x.flush()));
   return { bind };
 })();
-const svScroll = NSScroll.bind($('svMsgs'), { z: 20 });
+const svScroll = NSScroll.bind($('svMsgs'), { z: 26 });   // acima do painel do servidor (z 25), abaixo da conversa privada (28)
 
 /* ----- chat ----- */
 async function pickChan(c) {
