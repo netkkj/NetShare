@@ -1521,6 +1521,8 @@ async function onData(c, d) {
     if (!roomIsVoice && id === own.id) kickOut(d.ban ? 'banned' : 'kicked');
   } else if (d.t === 'sfx') {
     if (window.NSBoard) NSBoard.onRemote(id, d);   // efeito sonoro tocado por alguém da call
+  } else if (d.t === 'bye') {
+    if (!c.byed) { c.byed = true; drop(id); }       // a pessoa fechou o site: sai da lista na hora (só tira ela mesma)
   }
 }
 
@@ -2669,7 +2671,22 @@ function paintSfx() {
 }
 $('btnSfx').onclick = () => { NSFx.setEnabled(!NSFx.enabled()); paintSfx(); if (NSFx.enabled()) NSFx.play('join'); };
 paintSfx();
-window.addEventListener('beforeunload', () => { leaving = true; closeAll(); });
+/* fechar o site = sair da call na hora: avisa quem está na call (para sumir da lista sem esperar a conexão cair) e sai da lista de presença do servidor */
+let byeSent = false;
+function byeAll() {
+  if (!byeSent) {
+    byeSent = true;
+    try { broadcast({ t: 'bye' }); } catch (e) {}
+    try { if (typeof vpMap !== 'undefined') vpMap.forEach(e => { try { if (e.ch) e.ch.untrack(); } catch (x) {} }); } catch (e) {}
+  }
+  leaving = true; closeAll();
+}
+window.addEventListener('beforeunload', byeAll);
+window.addEventListener('pagehide', byeAll);
+window.addEventListener('pageshow', e => {   // voltou do cache do navegador (botão voltar / celular): a call já foi encerrada, então volta para a tela de entrada
+  if (!e.persisted || !byeSent) return; byeSent = false;
+  try { if (!$('room').classList.contains('hidden')) leaveRoom(); } catch (x) {}
+});
 
 function updateButtons() {
   $('btnStop').disabled = !myStream;
