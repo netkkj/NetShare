@@ -7464,33 +7464,6 @@ function ctxWire(node, getItems) {
 document.addEventListener('contextmenu', e => { if (!e.__nsCtx) closeCtx(); });
 document.addEventListener('mousedown', e => { if (ctxEl && !ctxEl.contains(e.target)) closeCtx(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
-/* fundo vazio do chat do servidor: menu próprio (assim o cursor personalizado aparece nele).
-   Texto selecionado, links, imagens, botões e campos continuam com o menu normal do navegador. */
-document.addEventListener('contextmenu', e => {
-  if (e.__nsCtx || e.defaultPrevented) return;
-  const box = $('svMsgs'), t = e.target;
-  if (!box || !t || !t.closest || !box.contains(t)) return;
-  const sel = window.getSelection && getSelection();
-  if (sel && String(sel).trim()) return;
-  if (t.closest('a,img,video,audio,canvas,svg,input,textarea,select,button,[contenteditable],[draggable="true"]')) return;
-  for (const n of t.childNodes) if (n.nodeType === 3 && n.nodeValue.trim()) return;   // em cima de texto: menu do navegador (copiar etc.)
-  const inp = $('svInput'), canType = !!inp && !inp.disabled && !$('svForm').classList.contains('hidden');
-  e.preventDefault(); e.stopPropagation();
-  openCtx(e.clientX, e.clientY, [
-    { label: LL('📋 Colar na mensagem', '📋 Paste into message'), disabled: !canType, fn: async () => {
-      let tx = ''; try { tx = await navigator.clipboard.readText(); } catch (x) { return; }
-      if (!tx) return;
-      inp.focus();
-      const a = inp.selectionStart == null ? inp.value.length : inp.selectionStart, b = inp.selectionEnd == null ? a : inp.selectionEnd;
-      const room = inp.maxLength > 0 ? Math.max(0, inp.maxLength - (inp.value.length - (b - a))) : tx.length;
-      inp.setRangeText(tx.slice(0, room), a, b, 'end');
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-    } },
-    { label: LL('Selecionar tudo', 'Select all'), fn: () => { const r = document.createRange(); r.selectNodeContents(box); const g = getSelection(); g.removeAllRanges(); g.addRange(r); } },
-    '-',
-    { label: LL('⬇ Ir para a última mensagem', '⬇ Jump to latest message'), fn: () => box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }) }
-  ]);
-});
 document.addEventListener('scroll', () => closeCtx(), true);
 window.addEventListener('resize', closeCtx);
 window.addEventListener('blur', closeCtx);
