@@ -3044,9 +3044,10 @@ function renderPeople() {
       const prof = you ? Acc.myProfile() : (people.get(id) || {}).prof;
       const tagC = window.Srv && Srv.colorOfUser ? Srv.colorOfUser(prof && prof.username) : '';
       if (tagC) n.style.color = tagC;
-      if (window.NS) NS.apply(n, prof && prof.username, tagC);
+      if (window.NS) NS.apply(n, prof && prof.username, tagC, true);   // noTag: o pronome fica fora do nome, para o nome cortar com "…" sem esconder o pronome nem cortar o brilho dele
       const who = document.createElement('span'); who.className = 'who';
       who.append(Acc.avatar(prof || { display_name: name }, 28), n);
+      { const tg = document.createElement('span'); tg.className = 'nm-tag'; if (window.NS && NS.applyTag) NS.applyTag(tg, prof && prof.username); who.append(tg); }
       if (prof) {
         const vf = document.createElement('span'); vf.className = 'vf'; vf.textContent = '✓';
         who.append(vf);
@@ -11698,6 +11699,12 @@ return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, st
   #people .ptime { margin-right: 0; min-width: 3.4ch; text-align: right; }
   #room:not(.narrow) #people { grid-template-columns: minmax(0, 1fr); }
   #people li { min-width: 0; }
+  /* pronome da lista: fica ao lado do nome (que corta com "…"), sem overflow:hidden por cima dele, então o brilho/neon não vira um retângulo */
+  #people .prow .nm-tag { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; overflow: visible; font-size: .86rem; line-height: 1.4; }
+  #people .prow .nm-tag:empty { display: none; }
+  #people .prow .nm-tag .ns-tag { margin: 0; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; }
+  #people .prow .nm-tag .ns-tag .ns-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: .1em; }
+  #people .prow .who { gap: 6px; }
 
   /* ---------- campo de mensagem do servidor: nada cortado quando o chat é estreito ---------- */
   #svForm.tight { flex-wrap: wrap; row-gap: 6px; }
