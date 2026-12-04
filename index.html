@@ -5929,6 +5929,12 @@ applyLang();
   }
   @media (hover: none) { .nsed .chips button { min-height: 38px; } .nsed .swatch { width: 32px; min-height: 32px; height: 32px; } }
   .ns-pad { padding-block: .14em .24em; margin-block: -.14em -.24em; }
+  /* texto do pronome centralizado de verdade: algumas fontes têm espaço extra embaixo/em cima e o texto ficava "pra cima".
+     Aparar pela altura das maiúsculas centraliza o que se vê; o padding simétrico mantém espaço para caudas (Q, g, y) e brilho. */
+  @supports (text-box: trim-both cap alphabetic) {
+    .ns-tag .ns-tt { text-box: trim-both cap alphabetic; line-height: 1; }
+    .ns-tag .ns-tt.ns-pad { padding-block: .3em; margin-block: -.3em; }
+  }
   .ns-shimmer { animation: nsShimmer 4s linear infinite; }
   @keyframes nsShimmer { from { background-position: 0% 0; } to { background-position: 200% 0; } }
   @media (prefers-reduced-motion: reduce) { .ns-shimmer { animation: none; } }
@@ -11709,7 +11715,7 @@ return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, st
   #people .prow .nm-tag { display: flex; align-items: center; flex: 0 0 100%; min-width: 0; max-width: 100%; overflow: visible; font-size: .86rem; line-height: 1.4; padding: 2px 0; }
   #people .prow .nm-tag:empty { display: none; }
   #people .prow .nm-tag .ns-tag { margin: 0; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: visible; }
-  #people .prow .nm-tag .ns-tag .ns-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: .1em; }
+  #people .prow .nm-tag .ns-tag .ns-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #people .prow .who { gap: 6px; }
 
   /* ---------- campo de mensagem do servidor: nada cortado quando o chat é estreito ---------- */
