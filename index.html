@@ -6082,6 +6082,10 @@ applyLang();
   #mentPick .mrow2.on, #mentPick .mrow2:hover { background: var(--surface-hover); }
   #mentPick .mev { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: rgba(250, 204, 21, .3); color: #fde68a; font-weight: 800; }
   #mentPick .mut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
+  /* nome + pronome sempre em UMA linha na lista de @ (antes quebrava em duas e a 1ª linha aparecia cortada em cima do nome) */
+  #mentPick .mrow2 > b { flex: 0 1 auto; min-width: 0; max-width: 100%; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; overflow-wrap: normal !important; line-height: 1.4; }
+  #mentPick .mrow2 > b .ns-tag { max-width: 11em; }
+  #mentPick .mrow2 > .mut { flex: 0 1 auto; min-width: 0; }
   #nsToast { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px; z-index: 95; display: grid; gap: 8px; width: min(360px, calc(100vw - 28px)); }
   .nstoast { padding: 10px 12px; border-radius: 12px; background: #facc15; color: #1a1500; font-size: .88rem; font-weight: 700; line-height: 1.35; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
   .dlg select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(5, 9, 22, .65); color: var(--fg); font: inherit; }
@@ -8148,6 +8152,53 @@ function dlgFile(form, ta) {
 function fileAttach(form, ta, before) {   // botão 📎 no campo de mensagem
   const b = mk('📎', () => dlgFile(form, ta), 'sec vmic vfile'); b.title = LL('Enviar arquivo', 'Send file'); b.setAttribute('aria-label', b.title);
   if (before && before.parentNode === form) form.insertBefore(b, before); else form.append(b);
+  pasteImg(form, ta);
+}
+/* Ctrl+V de um print (ou imagem copiada) no campo de mensagem: mostra a prévia e envia junto com o texto que já estava escrito */
+function pasteImg(form, ta) {
+  if (ta._pasteImg) return; ta._pasteImg = true;
+  ta.addEventListener('paste', e => {
+    const cd = e.clipboardData; if (!cd || ta.disabled) return;
+    const f = [...(cd.files || [])].find(x => /^image\/(png|jpe?g|gif|webp)$/i.test(x.type));
+    if (!f) return;
+    if ((cd.getData('text/plain') || '').trim()) return;     // veio texto junto (ex.: célula copiada): cola o texto normalmente
+    e.preventDefault(); dlgPasteImg(form, ta, f);
+  });
+}
+function dlgPasteImg(form, ta, f) {
+  const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' })[f.type.toLowerCase()] || 'png';
+  const d0 = new Date(), z = n => String(n).padStart(2, '0');
+  const name = 'print-' + d0.getFullYear() + z(d0.getMonth() + 1) + z(d0.getDate()) + '-' + z(d0.getHours()) + z(d0.getMinutes()) + z(d0.getSeconds()) + '.' + ext;
+  const MAX = 52428800;
+  if (f.size > MAX) return toast(LL('Imagem grande demais (' + fileSize(f.size) + '). O limite é 50 MB.', 'Image too large (' + fileSize(f.size) + '). The limit is 50 MB.'));
+  const lim = ta.maxLength > 0 ? ta.maxLength : 1000;
+  if (ta.value.replace(/\s+$/, '').length + 140 > lim) return toast(LL('A mensagem está grande demais para anexar a imagem. Apague um pouco do texto ou envie antes.', 'The message is too long to attach the image. Shorten the text or send it first.'));
+  modal(LL('Enviar imagem', 'Send image'), (w, close) => {
+    const url = URL.createObjectURL(f), dlg = w.closest('dialog');
+    if (dlg) dlg.addEventListener('close', () => URL.revokeObjectURL(url));
+    const im = new Image(); im.className = 'pimg'; im.alt = name; im.src = url;
+    const hint = el('small', 'mut', ta.value.trim() ? LL('O texto que você escreveu vai junto com a imagem.', 'The text you wrote is sent along with the image.') : LL('Dica: escreva uma mensagem antes de colar para enviar junto.', 'Tip: type a message before pasting to send it along.'));
+    const bar = el('div', 'fprog'), fill = el('i'); bar.append(fill); bar.hidden = true;
+    const acts = el('div', 'dlg-actions'), no = mk(LL('Cancelar', 'Cancel'), () => close(), 'sec'), go = mk(LL('Enviar', 'Send'), () => send(), '');
+    go.autofocus = true;                                     // Enter envia
+    acts.append(no, go); w.append(im, hint, bar, acts);
+    async function send() {
+      go.disabled = true; no.disabled = true; bar.hidden = false; fill.style.width = '40%'; hint.textContent = LL('Enviando…', 'Uploading…');
+      try {
+        const { data: u } = await sb().auth.getUser(), id = u && u.user && u.user.id; if (!id) throw new Error('login');
+        const path = id + '/' + Date.now() + '-' + rndHex(4) + '.' + ext;
+        const up = await sb().storage.from('chat-files').upload(path, f, { contentType: f.type || 'image/png', cacheControl: '31536000', upsert: false });
+        if (up.error) throw up.error;
+        fill.style.width = '100%';
+        const tok = '[arq:' + path + '|' + f.size + '|' + encodeURIComponent(name) + ']';
+        close(); vozSend(ta, form, tok);
+      } catch (e) {
+        go.disabled = false; no.disabled = false; bar.hidden = true;
+        const m = String((e && e.message) || e);
+        hint.textContent = /not found|bucket/i.test(m) ? LL('Falta rodar a migração SQL v41 no Supabase (arquivo migracao_v41_arquivos_apelidos.sql).', 'The v41 SQL migration still needs to be run in Supabase (migracao_v41_arquivos_apelidos.sql).') : LL('Não deu para enviar: ', 'Upload failed: ') + m;
+      }
+    }
+  });
 }
 function vozAttach(form, ta) {   // põe o botão 🎤 no campo de mensagem: gravar → ouvir → enviar
   const mic = mk('🎤', () => start(), 'sec vmic'); mic.title = LL('Gravar áudio', 'Record audio');
@@ -11720,6 +11771,7 @@ return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, st
   /* ---------- arquivos no chat ---------- */
   .fwrap { display: grid; gap: 6px; margin: 4px 0; max-width: min(360px, 100%); }
   .fimg img { display: block; max-width: 100%; max-height: 260px; border-radius: 12px; border: 1px solid var(--line); }
+  .pimg { display: block; max-width: 100%; max-height: 50vh; margin: 10px auto; object-fit: contain; border-radius: 12px; border: 1px solid var(--line); }
   .fmsg { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); margin: 4px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
   .fwrap .fmsg { margin: 0; }
   .fmsg .fic { font-size: 1.5rem; line-height: 1; }
