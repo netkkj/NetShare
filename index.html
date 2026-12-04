@@ -3101,7 +3101,7 @@ function renderPeople() {
     ul.append(li);
   };
   row(myId, myName || '', !!myStream, myKind, true);
-  people.forEach((p, id) => row(id, p.name, p.sharing, p.kind, false));
+  [...people].sort((a, b) => (a[1].since || 0) - (b[1].since || 0) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).forEach(([id, p]) => row(id, p.name, p.sharing, p.kind, false));   // ordem fixa: quem está há mais tempo na call fica em cima
 }
 
 function doRender() {
@@ -8907,7 +8907,7 @@ function vpSync(e) {
     });
     [...f0.keys()].forEach(k => { if (!live.has(k)) f0.delete(k); });
   }
-  list.sort((x, y) => (x.ts - y.ts) || (x.uid < y.uid ? -1 : x.uid > y.uid ? 1 : 0));   // ordem fixa: quem entrou primeiro fica em cima (antes variava a cada atualização)
+  list.sort((x, y) => (x.since - y.since) || (x.uid < y.uid ? -1 : x.uid > y.uid ? 1 : 0));   // ordem fixa: quem entrou na call primeiro fica em cima. Usa 'since' (estabilizado acima); o 'ts' é renovado a cada reafirmação de presença e fazia a lista subir e descer
   e.roster = list;
   if (cur && cur.id === e.id) renderChans();
 }
