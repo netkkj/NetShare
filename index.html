@@ -6974,12 +6974,27 @@ const roleBySlug = w => {
   return al ? (all.find(r => r.base === al) || null) : null;
 };
 const EVERY_RE = /(^|[^\w@\/.])@everyone(?!\w)/i;
-const canEveryone = () => everyonePolicy === 'all' || (everyonePolicy === 'owner' ? myRole === 'owner' : isAdm());
-const everyoneMsg = () => everyonePolicy === 'owner' ? LL('Só o dono do servidor pode usar @everyone aqui.', 'Only the server owner can use @everyone here.') : LL('Só administradores podem usar @everyone aqui.', 'Only admins can use @everyone here.');
+/* quem pode marcar cargos e @everyone (a mesma opção vale para os dois): todos · equipe · só admins · só o dono */
+const STAFF_PERMS = ['administrator', 'manage_server', 'manage_channels', 'manage_roles', 'manage_emojis', 'manage_messages'];
+const isStaff = () => isAdm() || STAFF_PERMS.some(p => can(p));
+const canEveryone = () => everyonePolicy === 'all' || (everyonePolicy === 'owner' ? myRole === 'owner' : everyonePolicy === 'staff' ? isStaff() : isAdm());
+const everyoneMsg = () => everyonePolicy === 'owner' ? LL('Só o dono do servidor pode marcar cargos e @everyone aqui.', 'Only the server owner can mention roles and @everyone here.')
+  : everyonePolicy === 'staff' ? LL('Só a equipe do servidor (admins e quem tem permissões) pode marcar cargos e @everyone aqui.', 'Only the server staff (admins and people with permissions) can mention roles and @everyone here.')
+  : LL('Só administradores podem marcar cargos e @everyone aqui.', 'Only admins can mention roles and @everyone here.');
+function usesRoleMention(text) {   // @cargo (um @usuario de verdade nunca conta como cargo)
+  const re = /(^|[^\w@\/.])@([A-Za-z0-9_]{2,32})(?!\w)/g, str = String(text || ''); let m;
+  while ((m = re.exec(str))) {
+    const w = m[2].toLowerCase(); if (w === 'everyone') continue;
+    if (mem.some(x => x.username && x.username.toLowerCase() === w)) continue;
+    if (roleBySlug(w)) return true;
+  }
+  return false;
+}
+const needsMassPerm = text => EVERY_RE.test(text || '') || usesRoleMention(text);
 async function loadEveryone() {
   const s = cur; if (!s) return;
   let pol = 'admins';
-  try { const { data, error } = await sb().from('servers').select('everyone_policy').eq('id', s.id).maybeSingle(); if (!error && data && ['all', 'admins', 'owner'].includes(data.everyone_policy)) pol = data.everyone_policy; } catch (e) {}
+  try { const { data, error } = await sb().from('servers').select('everyone_policy').eq('id', s.id).maybeSingle(); if (!error && data && ['all', 'staff', 'admins', 'owner'].includes(data.everyone_policy)) pol = data.everyone_policy; } catch (e) {}
   if (cur === s) { everyonePolicy = pol; s.everyone_policy = pol; }
 }
 function mentionsMe(text) {
@@ -7044,7 +7059,7 @@ function noteMention(r, open) {
     if (canEveryone() && 'everyone'.startsWith(q)) items.push({ k: 'everyone' });
     const pre = x => x.username.toLowerCase().startsWith(q) ? 1 : 0;
     mem.filter(x => x.username && (pre(x) || String(x.display_name || '').toLowerCase().includes(q))).sort((a, b) => pre(b) - pre(a)).slice(0, 8).forEach(x => items.push({ k: 'u', m: x }));
-    allRoles().filter(r => { const sl = roleSlug(r); return sl.length >= 2 && (sl.startsWith(q) || String(r.name).toLowerCase().includes(q) || (r.base && (r.base === 'owner' ? 'dono' : 'administrador').startsWith(q) && q.length >= 1)); }).slice(0, 5).forEach(r => items.push({ k: 'role', r }));
+    (canEveryone() ? allRoles() : []).filter(r => { const sl = roleSlug(r); return sl.length >= 2 && (sl.startsWith(q) || String(r.name).toLowerCase().includes(q) || (r.base && (r.base === 'owner' ? 'dono' : 'administrador').startsWith(q) && q.length >= 1)); }).slice(0, 5).forEach(r => items.push({ k: 'role', r }));
     if (!items.length) return mentClose();
     ment = { start, items, idx: ment && ment.start === start ? Math.min(ment.idx, items.length - 1) : 0 };
     mentRender();
@@ -8522,6 +8537,66 @@ $('svEmoji').title = t('emojiBtn');
 vozAttach($('svForm'), $('svInput'));
 $('svEmoji').onclick = e => openPicker(e.currentTarget, p => insertText(p.c ? ':' + p.c.name + ': ' : p.u), false, u => gifSend($('svInput'), $('svForm'), u));
 
+/* ===== lembra onde você parou em cada chat + botão "ir para o fim" (como no Discord) ===== */
+const NSScroll = (() => {
+  const KEY = () => 'ns-scrollpos:' + (uid || '');
+  const load = () => { try { const o = JSON.parse(localStorage.getItem(KEY()) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch (e) { return {}; } };
+  const store = (k, v) => {
+    try { const o = load(); delete o[k]; o[k] = v; const ks = Object.keys(o); if (ks.length > 120) ks.slice(0, ks.length - 120).forEach(x => delete o[x]); localStorage.setItem(KEY(), JSON.stringify(o)); } catch (e) {}
+  };
+  const gap = l => l.scrollHeight - l.scrollTop - l.clientHeight;
+  const binds = new Set();
+  const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>';
+  function bind(list, opt) {
+    const s = { list, key: null, hold: 0, touched: false, t: 0, z: (opt && opt.z) || 20 };
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'ns-jump'; btn.innerHTML = ARROW; btn.style.zIndex = String(s.z);
+    btn.title = btn.ariaLabel = LL('Ir para as mensagens mais recentes', 'Jump to latest messages');
+    btn.onclick = () => { s.touched = true; list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' }); };
+    document.body.append(btn);
+    const items = () => [...list.children].filter(c => c.dataset && c.dataset.mid);
+    const snap = () => {   // guarda a mensagem do topo da tela (ou "fim", se você estava no fim)
+      if (!s.key || !list.clientHeight) return;
+      if (Date.now() < s.hold && !s.touched) return;   // ainda ajustando a posição salva
+      const lr = list.getBoundingClientRect();
+      if (gap(list) < 90) return store(s.key, { b: 1 });
+      const it = items().find(c => c.getBoundingClientRect().bottom > lr.top + 1);
+      if (it) store(s.key, { m: it.dataset.mid, o: Math.round(it.getBoundingClientRect().top - lr.top) });
+    };
+    const place = () => {
+      if (!list.isConnected) { btn.remove(); binds.delete(s); return; }
+      const r = list.getBoundingClientRect(), vis = list.getClientRects().length > 0 && r.width > 0 && r.height > 0;
+      btn.style.left = Math.max(8, r.right - 38 - 20) + 'px'; btn.style.top = Math.max(8, r.bottom - 38 - 14) + 'px';
+      btn.classList.toggle('show', vis && gap(list) > 320);
+    };
+    let anchor = null;
+    const apply = () => {
+      if (!anchor) { list.scrollTop = list.scrollHeight; return; }
+      const lr = list.getBoundingClientRect();
+      list.scrollTop += anchor.getBoundingClientRect().top - lr.top - anchor.__o;
+    };
+    s.flush = () => { clearTimeout(s.t); snap(); };
+    s.first = key => {   // chamar quando as mensagens do chat acabaram de aparecer
+      if (s.key === key) return; s.key = key; s.touched = false;
+      const p = load()[key]; anchor = null;
+      if (p && !p.b && p.m) { const it = items().find(c => c.dataset.mid === String(p.m)); if (it) { anchor = it; it.__o = +p.o || 0; } }
+      s.hold = Date.now() + 1800; apply(); place();
+    };
+    s.reset = () => { s.flush(); s.key = null; anchor = null; s.hold = 0; };
+    list.addEventListener('load', () => { if (Date.now() < s.hold && !s.touched) apply(); }, true);   // imagens carregando não empurram a posição
+    ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(ev => list.addEventListener(ev, () => { s.touched = true; }, { passive: true }));
+    list.addEventListener('scroll', () => { place(); clearTimeout(s.t); s.t = setTimeout(snap, 180); }, { passive: true });
+    s.place = place; binds.add(s); place();
+    return s;
+  }
+  setInterval(() => binds.forEach(x => x.place()), 500);
+  addEventListener('resize', () => binds.forEach(x => x.place()));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) binds.forEach(x => x.flush()); });
+  addEventListener('pagehide', () => binds.forEach(x => x.flush()));
+  return { bind };
+})();
+const svScroll = NSScroll.bind($('svMsgs'), { z: 20 });
+
 /* ----- chat ----- */
 async function pickChan(c) {
   $('svSide').classList.remove('open'); $('svMem').classList.remove('open');
@@ -8531,14 +8606,14 @@ async function pickChan(c) {
     if (inRoom) { leaveRoom(); setTimeout(() => joinVoice(c), 300); return; }
     return joinVoice(c);
   }
-  chan = c; unreadMent.delete(c.id); msgIds.clear(); msgData.clear(); reacts.clear(); pins = []; pinSet = new Set(); syncChanFlags(); renderChans(); closePicker();
+  svScroll.reset(); chan = c; unreadMent.delete(c.id); msgIds.clear(); msgData.clear(); reacts.clear(); pins = []; pinSet = new Set(); syncChanFlags(); renderChans(); closePicker();
   paintTitle(c); $('svMsgs').textContent = ''; $('svForm').classList.remove('hidden'); $('svInput').placeholder = t('msgPh'); applyWriteState(); $('svEmoji').title = t('emojiBtn'); srvTypSync();
   let res = await sb().rpc('ns_list_messages', { p_channel: c.id });
   if (res.error) res = await sb().rpc('list_messages', { p_channel: c.id });   // migração v7 ainda não rodou
   if (chan !== c) return;
   if (res.error) return err(res.error);
   (res.data || []).reverse().forEach(r => addMsg(r));
-  $('svMsgs').scrollTop = $('svMsgs').scrollHeight;
+  $('svMsgs').scrollTop = $('svMsgs').scrollHeight; svScroll.first('c:' + c.id);
   loadReacts(c); loadPins(c); loadEvents(c, (res.data || []).length >= 50);
 }
 async function loadReacts(c) {
@@ -8552,7 +8627,7 @@ function addMsg(r) {
   let m = r.display_name ? r : memOf(r.user_id);
   if (!m) { m = { display_name: '?' }; loadMembers(); }
   const box = $('svMsgs'), near = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-  const d = el('div', 'msg'); d.id = 'm' + r.id; d.dataset.uid = r.user_id || '';
+  const d = el('div', 'msg'); d.id = 'm' + r.id; d.dataset.mid = String(r.id); d.dataset.uid = r.user_id || '';
   d.dataset.ts = String(Date.parse(r.created_at) || Date.now());
   const b = el('div', 'mb'), h = el('div', 'mh');
   const nm = el('strong', 'click mname', m.display_name), av = A().avatar(m, 36);
@@ -8606,7 +8681,7 @@ function startEdit(d, r) {
     const c = ta.value.replace(/\r/g, '').replace(CTRL, '').trim().slice(0, 1000);
     if (!c) return;                          // para esvaziar, use o botão de apagar
     if (c === r.content) return cancel();
-    if (EVERY_RE.test(c) && !EVERY_RE.test(r.content || '')) { await loadEveryone(); if (!canEveryone()) return err(everyoneMsg()); }
+    if (needsMassPerm(c) && !needsMassPerm(r.content || '')) { await loadEveryone(); if (!canEveryone()) return err(everyoneMsg()); }
     ta.disabled = true;
     const { data, error } = await sb().rpc('ns_edit_message', { p_id: r.id, p_content: c });
     if (error) { ta.disabled = false; err(error); ta.focus(); return; }
@@ -8659,7 +8734,7 @@ $('svForm').onsubmit = async e => {
   e.preventDefault();
   const inp = $('svInput'), c0 = inp.value.replace(/\r/g, '').replace(CTRL, '').trim().slice(0, 1000);
   if (!c0 || !chan || !canWriteChan(chan) || Date.now() - lastSend < 500 || (slowOf(chan) && (coolUntil.get(chan.id) || 0) > Date.now())) return;
-  if (EVERY_RE.test(c0)) { await loadEveryone(); if (!canEveryone()) return err(everyoneMsg()); }
+  if (needsMassPerm(c0)) { await loadEveryone(); if (!canEveryone()) return err(everyoneMsg()); }
   lastSend = Date.now(); inp.value = '';
   const c = (await NSTr.send(c0)).slice(0, 1000);
   const { data, error } = await sb().from('messages').insert({ channel_id: chan.id, server_id: cur.id, content: c }).select('id,user_id,content,created_at').single();
@@ -9248,13 +9323,13 @@ function dlgSettings() {
       let saveEv = async () => true;
       if (myRole === 'owner') {
         const pl = el('label'), sel = el('select');
-        [['all', LL('Todos os membros', 'Everyone')], ['admins', LL('Só administradores', 'Admins only')], ['owner', LL('Só o dono', 'Owner only')]].forEach(([v, lab]) => { const o = el('option', '', lab); o.value = v; sel.append(o); });
+        [['all', LL('Todos os membros', 'Everyone')], ['staff', LL('Equipe (admins e quem tem permissões)', 'Staff (admins and people with permissions)')], ['admins', LL('Só administradores', 'Admins only')], ['owner', LL('Só o dono', 'Owner only')]].forEach(([v, lab]) => { const o = el('option', '', lab); o.value = v; sel.append(o); });
         sel.value = everyonePolicy;
-        pl.append(el('span', '', LL('Quem pode usar @everyone', 'Who can use @everyone')), sel); w.append(pl);
+        pl.append(el('span', '', LL('Quem pode marcar cargos e @everyone', 'Who can mention roles and @everyone')), sel); w.append(pl);
         saveEv = async () => {
           if (sel.value === everyonePolicy) return true;
           const { data, error } = await sb().from('servers').update({ everyone_policy: sel.value }).eq('id', s.id).select('everyone_policy');
-          if (error) { err(/everyone_policy|column|schema cache/i.test(String(error.message || '')) ? LL('Falta rodar a migração SQL v23 no Supabase para usar isso.', 'The v23 SQL migration still needs to be run in Supabase to use this.') : error); return false; }
+          if (error) { err(/check constraint|violates/i.test(String(error.message || '')) ? LL('Falta rodar a migração SQL da opção “Equipe” no Supabase (arquivo migracao-mencoes-equipe.sql).', 'The SQL migration for the “Staff” option still needs to be run in Supabase (file migracao-mencoes-equipe.sql).') : /everyone_policy|column|schema cache/i.test(String(error.message || '')) ? LL('Falta rodar a migração SQL v23 no Supabase para usar isso.', 'The v23 SQL migration still needs to be run in Supabase to use this.') : error); return false; }
           if (!data || !data.length) { err(LL('Não foi possível salvar (falta rodar a migração SQL v23 ou você não é o dono).', 'Could not save (the v23 SQL migration is missing or you are not the owner).')); return false; }
           everyonePolicy = data[0].everyone_policy; s.everyone_policy = everyonePolicy; return true;
         };
@@ -10257,9 +10332,10 @@ async function dmOpen(p) {
     };
     ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length);
   };
+  const sc = NSScroll.bind(list, { z: 29 });
   const addRow = r => {
     const key = String(r.id), mine = r.sender_id === uid, w = mine ? meo : o, ts = Date.parse(r.created_at) || Date.now();
-    const m = el('div', 'msg'); m.dataset.uid = mine ? uid : id; m.dataset.ts = String(ts);
+    const m = el('div', 'msg'); m.dataset.mid = key; m.dataset.uid = mine ? uid : id; m.dataset.ts = String(ts);
     const av = A().avatar(w, 36), mb = el('div', 'mb'), mh = el('div', 'mh'), mn = el('strong', 'click mname', w.display_name);
     if (w.username && window.NS) NS.apply(mn, w.username);
     const oc = () => mine ? A().showCard({ user_id: uid, username: meo.username, display_name: meo.display_name, avatar_path: meo.avatar_path }) : openCard();
@@ -10302,6 +10378,7 @@ async function dmOpen(p) {
     regroupDm();
     if (!rows.size && !empty.parentNode) list.append(empty);
     if (near || mineNew) list.scrollTop = list.scrollHeight;
+    if (got.length) sc.first('d:' + id);
   };
   const pull = async () => {
     const q = cols => sb().from('dm_messages').select(cols).or('and(sender_id.eq.' + uid + ',recipient_id.eq.' + id + '),and(sender_id.eq.' + id + ',recipient_id.eq.' + uid + ')').order('created_at', { ascending: false }).limit(100);
@@ -10875,9 +10952,10 @@ async function grpOpen(id) {
     ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length);
   };
   const openWho = u => { const x = whoOf(u); if (x.id) A().showCard({ user_id: x.id, username: x.username || undefined, display_name: x.display_name, avatar_path: x.avatar_path || null }); };
+  const sc = NSScroll.bind(list, { z: 29 });
   const addRow = r => {
     const key = String(r.id), mine = r.sender_id === uid, w = whoOf(r.sender_id), ts = Date.parse(r.created_at) || Date.now();
-    const m = el('div', 'msg'); m.dataset.uid = r.sender_id || ''; m.dataset.ts = String(ts);
+    const m = el('div', 'msg'); m.dataset.mid = key; m.dataset.uid = r.sender_id || ''; m.dataset.ts = String(ts);
     const av = A().avatar(w, 36), mb = el('div', 'mb'), mh = el('div', 'mh'), mn = el('strong', 'click mname', w.display_name);
     if (w.username && window.NS) NS.apply(mn, w.username);
     mn.onclick = () => openWho(r.sender_id); av.onclick = () => openWho(r.sender_id); av.classList.add('click');
@@ -10924,6 +11002,7 @@ async function grpOpen(id) {
     regroup();
     if (!rows.size && !empty.parentNode) list.append(empty);
     if (near || mineNew) list.scrollTop = list.scrollHeight;
+    if (got.length) sc.first('g:' + id);
   };
   const pull = async () => {
     const { data, error } = await sb().from('chat_group_messages').select('id,sender_id,content,created_at,edited_at').eq('group_id', id).order('id', { ascending: false }).limit(100);
@@ -11755,6 +11834,11 @@ return { onAuth, profileAnnounce, cardExtras, badgeEl, colorOfUser, colorSig, st
   #boardPanel .bp-f label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #boardPanel .bp-f input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: 0 0 auto; }
 
+  /* botão pequeno "ir para o fim" dos chats */
+  .ns-jump { position: fixed; width: 38px; height: 38px; min-height: 0; padding: 0; margin: 0; border-radius: 50%; display: grid; place-items: center; background: var(--surface, #151b33); color: var(--fg, #e8ecff); border: 1px solid var(--line, rgba(255,255,255,.18)); box-shadow: 0 4px 14px rgba(0,0,0,.45); cursor: pointer; opacity: 0; transform: translateY(8px) scale(.9); pointer-events: none; transition: opacity .15s, transform .15s, background .15s; }
+  .ns-jump.show { opacity: 1; transform: none; pointer-events: auto; }
+  .ns-jump:hover:not(:disabled) { background: var(--surface-hover, #1d2547); transform: none; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+  .ns-jump svg { width: 18px; height: 18px; }
   /* tempo da call logo depois do nome do canal de voz */
   .cbtn .vclk { display: inline-block; margin-left: 6px; min-width: 4.6em; font-size: .72rem; font-weight: 600; opacity: .85; white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* ao passar o mouse, os botões ▲▼✎✕ ocupam o lugar do tempo: esconde o relógio em vez de deixar o nome alternar entre "VOZ…" e "VOZ ⏱ tempo" a cada segundo */
